@@ -1,1 +1,0 @@
-/home/gregpk/Dropbox/projekty/dash/target/release/dash: /home/gregpk/Dropbox/projekty/dash/src/countdown.rs /home/gregpk/Dropbox/projekty/dash/src/grab.rs /home/gregpk/Dropbox/projekty/dash/src/main.rs /home/gregpk/Dropbox/projekty/dash/src/monitor.rs
