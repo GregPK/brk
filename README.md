@@ -34,9 +34,28 @@ dash monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
 | `--idle-reset-secs` | 300     | inactivity that resets the activity counter  |
 | `--activity-secs`   | 1800    | continuous activity that triggers a break    |
 | `--break-secs`      | 300     | length of the break                          |
+| `--message-cmd CMD` | *unset* | shell command whose first stdout line is shown in big letters below the timer |
 
 The `countdown` subcommand is what `dash` re-executes inside `xterm`; you
 don't normally invoke it by hand.
+
+### Showing a message below the timer
+
+`--message-cmd` runs an arbitrary shell command at the start of each break
+and displays its first non-empty stdout line in cyan block letters under the
+countdown. If the flag is omitted, only the timer is shown. Long output is
+word-wrapped; non-letter/digit chars are rendered as spaces.
+
+```
+dash monitor --message-cmd ',ni text 2> /dev/null'
+dash monitor --message-cmd 'fortune -s'
+dash monitor --message-cmd 'cat ~/.current-task'
+```
+
+The command runs in `sh -c`, so quoting, pipes, and redirects all work.
+Note that the command inherits the environment of whatever launched `dash`,
+so under systemd you may need `Environment=PATH=%h/bin:/usr/local/bin:/usr/bin:/bin`
+in the unit file if your script lives in `~/bin`.
 
 ## Auto-start (systemd user service)
 

@@ -37,7 +37,11 @@ fn print_help() {
     eprintln!();
     eprintln!("Usage:");
     eprintln!("  dash monitor [--idle-reset-secs N] [--activity-secs N] [--break-secs N]");
-    eprintln!("  dash countdown --fifo PATH --seconds N");
+    eprintln!("               [--message-cmd 'shell command']");
+    eprintln!("  dash countdown --fifo PATH --seconds N [--message-cmd 'shell command']");
     eprintln!();
     eprintln!("Defaults: idle-reset=300s, activity=1800s, break=300s.");
+    eprintln!("--message-cmd is optional; when set, its stdout is shown in big letters");
+    eprintln!("below the timer (only the first non-empty line). Example:");
+    eprintln!("  dash monitor --message-cmd ',ni text 2> /dev/null'");
 }

@@ -20,6 +20,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let mut idle_reset_secs: u32 = 300;
     let mut activity_secs: u32 = 1800;
     let mut break_secs: u32 = 300;
+    let mut message_cmd: String = String::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -31,6 +32,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             "--idle-reset-secs" => idle_reset_secs = val.parse()?,
             "--activity-secs" => activity_secs = val.parse()?,
             "--break-secs" => break_secs = val.parse()?,
+            "--message-cmd" => message_cmd = val.clone(),
             other => return Err(format!("unknown monitor flag: {other}").into()),
         }
         i += 2;
@@ -66,14 +68,19 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
 
         if active_secs >= activity_secs {
             eprintln!("dash: activity threshold reached, starting {break_secs}s break");
-            run_break(&conn, root, break_secs)?;
+            run_break(&conn, root, break_secs, &message_cmd)?;
             active_secs = 0;
             announced_idle = false;
         }
     }
 }
 
-fn run_break(conn: &RustConnection, root: u32, seconds: u32) -> Result<(), Box<dyn Error>> {
+fn run_break(
+    conn: &RustConnection,
+    root: u32,
+    seconds: u32,
+    message_cmd: &str,
+) -> Result<(), Box<dyn Error>> {
     let pid = std::process::id();
     let fifo_path: PathBuf = format!("/tmp/dash-flash-{pid}").into();
 
@@ -86,23 +93,27 @@ fn run_break(conn: &RustConnection, root: u32, seconds: u32) -> Result<(), Box<d
     }
 
     let self_path = std::env::current_exe()?;
-    let mut xterm = Command::new("xterm")
-        .args([
-            "-fullscreen",
-            "-fa", "Monospace",
-            "-fs", "20",
-            "+sb",
-            "-bg", "black",
-            "-fg", "white",
-            "-T", "dash-break",
-            "-e",
-        ])
-        .arg(&self_path)
-        .arg("countdown")
-        .arg("--fifo")
-        .arg(&fifo_path)
-        .arg("--seconds")
-        .arg(seconds.to_string())
+    let mut cmd = Command::new("xterm");
+    cmd.args([
+        "-fullscreen",
+        "-fa", "Monospace",
+        "-fs", "20",
+        "+sb",
+        "-bg", "black",
+        "-fg", "white",
+        "-T", "dash-break",
+        "-e",
+    ])
+    .arg(&self_path)
+    .arg("countdown")
+    .arg("--fifo")
+    .arg(&fifo_path)
+    .arg("--seconds")
+    .arg(seconds.to_string());
+    if !message_cmd.trim().is_empty() {
+        cmd.arg("--message-cmd").arg(message_cmd);
+    }
+    let mut xterm = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
