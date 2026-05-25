@@ -1,0 +1,104 @@
+# dash
+
+Forced-break activity monitor for Linux/X11.
+
+After 30 minutes of continuous keyboard/mouse activity, `dash` pops a
+fullscreen `xterm` showing a 5-minute countdown and grabs all input until the
+timer hits zero. Any key/click during the break flashes a message under the
+timer. Five minutes of inactivity at any point resets the activity counter.
+
+## Build
+
+```
+cargo build --release
+install -Dm755 target/release/dash ~/.local/bin/dash
+```
+
+Requires: X11 session, `xterm` on `$PATH`, the XScreenSaver X extension
+(available on essentially every X server).
+
+## Usage
+
+```
+dash monitor
+```
+
+Custom timings (useful for verifying behavior without waiting 30 minutes):
+
+```
+dash monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
+```
+
+| flag                | default | meaning                                      |
+| ------------------- | ------- | -------------------------------------------- |
+| `--idle-reset-secs` | 300     | inactivity that resets the activity counter  |
+| `--activity-secs`   | 1800    | continuous activity that triggers a break    |
+| `--break-secs`      | 300     | length of the break                          |
+
+The `countdown` subcommand is what `dash` re-executes inside `xterm`; you
+don't normally invoke it by hand.
+
+## Auto-start (systemd user service)
+
+Create `~/.config/systemd/user/dash.service`:
+
+```ini
+[Unit]
+Description=dash forced-break monitor
+
+[Service]
+Environment=DISPLAY=:0
+ExecStart=%h/.local/bin/dash monitor
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+Then `systemctl --user enable --now dash`.
+
+## Verification recipe
+
+Run with short timings so you don't wait 30 minutes:
+
+```
+dash monitor --idle-reset-secs 5 --activity-secs 20 --break-secs 5
+```
+
+1. **Idle reset.** Type/move the mouse for ~10 s, stop completely for >5 s,
+   then resume. The 20-second activity counter should restart from 0, so a
+   break should NOT trigger at the original 20-second mark.
+2. **Break triggers.** Keep typing/moving without pausing >5 s for 20 s
+   straight. A fullscreen black `xterm` should appear with a centered
+   countdown.
+3. **Input is blocked.** Open another window before triggering the break
+   (e.g. Alt-Tab to a text editor). When the break fires, keystrokes/clicks
+   should not reach that window.
+4. **Flash message.** Press any key during the break. The line
+   *"Input blocked — wait for the timer to finish."* should appear under the
+   timer and fade after ~1.5 s.
+5. **Crash recovery.** From a separate TTY, `pkill -9 dash` during a break.
+   Input should return immediately (X auto-releases grabs when the grabbing
+   client disconnects).
+6. **Resume.** After the countdown hits 0, the `xterm` should close and
+   monitoring should resume from a zeroed activity counter.
+
+## Known limitations
+
+- **X11 only.** Wayland has no global input-grab API; supporting it would
+  require a per-compositor backend or an evdev-based hard block.
+- **Soft grab.** Ctrl-Alt-F1..F6 (TTY switch) and Magic SysRq still work
+  during a break — those are handled by the kernel, below X. If you need a
+  truly inescapable block, the `evdev` `EVIOCGRAB` path is the alternative.
+- **WM hotkeys.** Compositor-level keybindings (e.g. `Super+L`) may still
+  fire because the window manager grabs them with higher priority.
+
+## Layout
+
+```
+src/
+├── main.rs       # subcommand dispatch
+├── monitor.rs    # idle polling, state machine, break orchestration
+├── grab.rs       # X11 keyboard+pointer grab with RAII release
+└── countdown.rs  # in-xterm countdown UI + FIFO flash reader
+```
