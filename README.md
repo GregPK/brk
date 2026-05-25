@@ -1,8 +1,8 @@
-# dash
+# brk
 
 Forced-break activity monitor for Linux/X11.
 
-After 30 minutes of continuous keyboard/mouse activity, `dash` pops a
+After 30 minutes of continuous keyboard/mouse activity, `brk` pops a
 fullscreen `xterm` showing a 5-minute countdown and grabs all input until the
 timer hits zero. Any key/click during the break flashes a message under the
 timer. Five minutes of inactivity at any point resets the activity counter.
@@ -11,7 +11,7 @@ timer. Five minutes of inactivity at any point resets the activity counter.
 
 ```
 cargo build --release
-install -Dm755 target/release/dash ~/.local/bin/dash
+install -Dm755 target/release/brk ~/.local/bin/brk
 ```
 
 Requires: X11 session, `xterm` on `$PATH`, the XScreenSaver X extension
@@ -20,13 +20,13 @@ Requires: X11 session, `xterm` on `$PATH`, the XScreenSaver X extension
 ## Usage
 
 ```
-dash monitor
+brk monitor
 ```
 
 Custom timings (useful for verifying behavior without waiting 30 minutes):
 
 ```
-dash monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
+brk monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
 ```
 
 | flag                | default | meaning                                      |
@@ -36,7 +36,7 @@ dash monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
 | `--break-secs`      | 300     | length of the break                          |
 | `--message-cmd CMD` | *unset* | shell command whose first stdout line is shown in big letters below the timer |
 
-The `countdown` subcommand is what `dash` re-executes inside `xterm`; you
+The `countdown` subcommand is what `brk` re-executes inside `xterm`; you
 don't normally invoke it by hand.
 
 ### Showing a message below the timer
@@ -47,13 +47,13 @@ countdown. If the flag is omitted, only the timer is shown. Long output is
 word-wrapped; non-letter/digit chars are rendered as spaces.
 
 ```
-dash monitor --message-cmd ',ni text 2> /dev/null'
-dash monitor --message-cmd 'fortune -s'
-dash monitor --message-cmd 'cat ~/.current-task'
+brk monitor --message-cmd ',ni text 2> /dev/null'
+brk monitor --message-cmd 'fortune -s'
+brk monitor --message-cmd 'cat ~/.current-task'
 ```
 
 The command runs in `sh -c`, so quoting, pipes, and redirects all work.
-Note that the command inherits the environment of whatever launched `dash`,
+Note that the command inherits the environment of whatever launched `brk`,
 so under systemd you may need `Environment=PATH=%h/bin:/usr/local/bin:/usr/bin:/bin`
 in the unit file if your script lives in `~/bin`.
 
@@ -65,29 +65,29 @@ spam the shell command.
 
 ## Auto-start (systemd user service)
 
-Create `~/.config/systemd/user/dash.service`:
+Create `~/.config/systemd/user/brk.service`:
 
 ```ini
 [Unit]
-Description=dash forced-break monitor
+Description=brk forced-break monitor
 
 [Service]
 Environment=DISPLAY=:0
-ExecStart=%h/.local/bin/dash monitor
+ExecStart=%h/.local/bin/brk monitor
 Restart=on-failure
 
 [Install]
 WantedBy=default.target
 ```
 
-Then `systemctl --user enable --now dash`.
+Then `systemctl --user enable --now brk`.
 
 ## Verification recipe
 
 Run with short timings so you don't wait 30 minutes:
 
 ```
-dash monitor --idle-reset-secs 5 --activity-secs 20 --break-secs 5
+brk monitor --idle-reset-secs 5 --activity-secs 20 --break-secs 5
 ```
 
 1. **Idle reset.** Type/move the mouse for ~10 s, stop completely for >5 s,
@@ -102,7 +102,7 @@ dash monitor --idle-reset-secs 5 --activity-secs 20 --break-secs 5
 4. **Flash message.** Press any key during the break. The line
    *"Input blocked — wait for the timer to finish."* should appear under the
    timer and fade after ~1.5 s.
-5. **Crash recovery.** From a separate TTY, `pkill -9 dash` during a break.
+5. **Crash recovery.** From a separate TTY, `pkill -9 brk` during a break.
    Input should return immediately (X auto-releases grabs when the grabbing
    client disconnects).
 6. **Resume.** After the countdown hits 0, the `xterm` should close and

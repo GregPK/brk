@@ -51,7 +51,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let space_keycode = lookup_space_keycode(&conn)?;
 
     eprintln!(
-        "dash monitor: idle-reset={idle_reset_secs}s activity={activity_secs}s break={break_secs}s"
+        "brk monitor: idle-reset={idle_reset_secs}s activity={activity_secs}s break={break_secs}s"
     );
 
     let mut active_secs: u32 = 0;
@@ -63,7 +63,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
 
         if idle_ms >= u32::from(idle_reset_secs).saturating_mul(1000) {
             if active_secs != 0 && !announced_idle {
-                eprintln!("dash: idle threshold reached, activity counter reset");
+                eprintln!("brk: idle threshold reached, activity counter reset");
                 announced_idle = true;
             }
             active_secs = 0;
@@ -73,7 +73,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         }
 
         if active_secs >= activity_secs {
-            eprintln!("dash: activity threshold reached, starting {break_secs}s break");
+            eprintln!("brk: activity threshold reached, starting {break_secs}s break");
             run_break(&conn, root, break_secs, &message_cmd, space_keycode)?;
             active_secs = 0;
             announced_idle = false;
@@ -107,7 +107,7 @@ fn run_break(
     space_keycode: Option<u8>,
 ) -> Result<(), Box<dyn Error>> {
     let pid = std::process::id();
-    let fifo_path: PathBuf = format!("/tmp/dash-flash-{pid}").into();
+    let fifo_path: PathBuf = format!("/tmp/brk-flash-{pid}").into();
 
     // Remove a stale FIFO from a prior crashed run, if any.
     let _ = fs::remove_file(&fifo_path);
@@ -126,7 +126,7 @@ fn run_break(
         "+sb",
         "-bg", "black",
         "-fg", "white",
-        "-T", "dash-break",
+        "-T", "brk",
         "-e",
     ])
     .arg(&self_path)

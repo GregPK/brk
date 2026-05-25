@@ -17,7 +17,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         other => {
-            eprintln!("dash: unknown subcommand: {other}\n");
+            eprintln!("brk: unknown subcommand: {other}\n");
             print_help();
             return ExitCode::FAILURE;
         }
@@ -26,24 +26,24 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("dash: {e}");
+            eprintln!("brk: {e}");
             ExitCode::FAILURE
         }
     }
 }
 
 fn print_help() {
-    eprintln!("dash — forced-break activity monitor");
+    eprintln!("brk — forced-break activity monitor");
     eprintln!();
     eprintln!("Usage:");
-    eprintln!("  dash monitor [--idle-reset-secs N] [--activity-secs N] [--break-secs N]");
+    eprintln!("  brk monitor [--idle-reset-secs N] [--activity-secs N] [--break-secs N]");
     eprintln!("               [--message-cmd 'shell command']");
-    eprintln!("  dash countdown --fifo PATH --seconds N [--message-cmd 'shell command']");
+    eprintln!("  brk countdown --fifo PATH --seconds N [--message-cmd 'shell command']");
     eprintln!();
     eprintln!("Defaults: idle-reset=300s, activity=1800s, break=300s.");
     eprintln!("--message-cmd is optional; when set, its stdout is shown in big letters");
     eprintln!("below the timer (only the first non-empty line). Example:");
-    eprintln!("  dash monitor --message-cmd ',ni text 2> /dev/null'");
+    eprintln!("  brk monitor --message-cmd ',ni text 2> /dev/null'");
     eprintln!();
     eprintln!("During a break, pressing SPACE re-runs --message-cmd and updates the");
     eprintln!("displayed text. Other keys/clicks still flash the input-blocked message.");
