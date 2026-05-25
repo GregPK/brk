@@ -7,6 +7,7 @@ edition = "2021"
 x11rb = { version = "0.13", features = ["screensaver"] }
 crossterm = "0.27"
 libc = "0.2"
+ratatui = { version = "0.29", default-features = false }
 
 [profile.release]
 lto = true

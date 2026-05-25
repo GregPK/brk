@@ -124,7 +124,7 @@ src/
 
 ## TODO
 
-- [ ] Port the countdown UI to [ratatui](https://github.com/ratatui/ratatui) —
+- [x] Port the countdown UI to [ratatui](https://github.com/ratatui/ratatui) —
       start by just adopting the layout/constraint pattern (no widget rewrite yet).
 - [ ] Add an optional second layout: the message rendered *over* the countdown
       clock instead of below it.

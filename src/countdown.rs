@@ -13,6 +13,7 @@ use crossterm::{
     style::{Color, Print, ResetColor, SetForegroundColor},
     terminal::{size as term_size, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
+use ratatui::layout::{Constraint, Flex, Layout, Rect};
 
 const FLASH_DURATION: Duration = Duration::from_millis(1500);
 const GLYPH_H: u16 = 5;
@@ -113,11 +114,13 @@ fn capture_message(cmd: &str) -> String {
 
 fn draw(out: &mut Stdout, remaining_secs: u32, flash: bool, message: &str) -> Result<(), Box<dyn Error>> {
     let (cols, rows) = term_size().unwrap_or((80, 24));
+    let screen = Rect::new(0, 0, cols, rows);
 
-    let mm = remaining_secs / 60;
-    let ss = remaining_secs % 60;
-    let timer = format!("{:02}:{:02}", mm, ss);
+    // Rendered content (rows + their natural widths).
+    let header = "BREAK — step away from the keyboard";
+    let timer = format!("{:02}:{:02}", remaining_secs / 60, remaining_secs % 60);
     let timer_rows = render_big(&timer);
+    let timer_w = timer_rows[0].chars().count() as u16;
 
     let msg_lines: Vec<[String; 5]> = if message.is_empty() {
         Vec::new()
@@ -125,62 +128,92 @@ fn draw(out: &mut Stdout, remaining_secs: u32, flash: bool, message: &str) -> Re
         wrap_big(message, cols.saturating_sub(2))
     };
 
-    // Layout heights: header(1) + gap(1) + timer(5) + (msg ? gap(2) + msg_h : 0)
-    let msg_h = if msg_lines.is_empty() {
-        0u16
-    } else {
-        (msg_lines.len() as u16) * GLYPH_H + ((msg_lines.len() as u16).saturating_sub(1))
-    };
-    let gap_above_msg: u16 = if msg_lines.is_empty() { 0 } else { 2 };
-    let total_h = 1 + 1 + GLYPH_H + gap_above_msg + msg_h;
-    let start_row = rows.saturating_sub(total_h) / 2;
+    // Outer split: everything-else (top) + flash row pinned to the bottom.
+    let [content_area, _, flash_area] = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(1), // spacer above flash
+        Constraint::Length(1), // flash
+    ])
+    .areas(screen);
+
+    // Vertical stack of content rows, centered within content_area.
+    let mut constraints: Vec<Constraint> = vec![
+        Constraint::Length(1),       // header
+        Constraint::Length(1),       // gap
+        Constraint::Length(GLYPH_H), // timer
+    ];
+    if !msg_lines.is_empty() {
+        constraints.push(Constraint::Length(2)); // gap before msg
+        for (i, _) in msg_lines.iter().enumerate() {
+            if i > 0 {
+                constraints.push(Constraint::Length(1)); // inter-line gap
+            }
+            constraints.push(Constraint::Length(GLYPH_H));
+        }
+    }
+    let chunks = Layout::vertical(constraints)
+        .flex(Flex::Center)
+        .split(content_area);
 
     queue!(out, Clear(ClearType::All))?;
 
-    let header = "BREAK — step away from the keyboard";
-    let header_col = cols.saturating_sub(header.chars().count() as u16) / 2;
-    queue!(
-        out,
-        SetForegroundColor(Color::DarkGrey),
-        MoveTo(header_col, start_row),
-        Print(header),
-    )?;
-
-    let timer_top = start_row + 2;
-    let timer_w: u16 = timer_rows[0].chars().count() as u16;
-    let timer_col = cols.saturating_sub(timer_w) / 2;
-    queue!(out, SetForegroundColor(Color::Green))?;
-    for (i, row) in timer_rows.iter().enumerate() {
-        queue!(out, MoveTo(timer_col, timer_top + i as u16), Print(row))?;
-    }
+    draw_centered_text(out, chunks[0], header, Color::DarkGrey)?;
+    draw_centered_block(out, chunks[2], &timer_rows, timer_w, Color::Green)?;
 
     if !msg_lines.is_empty() {
-        queue!(out, SetForegroundColor(Color::Cyan))?;
-        let mut cur_row = timer_top + GLYPH_H + 2;
-        for line in &msg_lines {
+        // chunks layout after the timer: [3] = gap(2), [4] = first line,
+        // then alternating gap(1)/line(5).
+        for (i, line) in msg_lines.iter().enumerate() {
+            let chunk_idx = 4 + i * 2;
             let line_w = line[0].chars().count() as u16;
-            let line_col = cols.saturating_sub(line_w) / 2;
-            for (i, row) in line.iter().enumerate() {
-                queue!(out, MoveTo(line_col, cur_row + i as u16), Print(row))?;
-            }
-            cur_row += GLYPH_H + 1;
+            draw_centered_block(out, chunks[chunk_idx], line, line_w, Color::Cyan)?;
         }
     }
 
     if flash {
         let msg = "Input blocked — wait for the timer to finish.";
-        let msg_col = cols.saturating_sub(msg.chars().count() as u16) / 2;
-        let flash_row = rows.saturating_sub(2);
-        queue!(
-            out,
-            SetForegroundColor(Color::Yellow),
-            MoveTo(msg_col, flash_row),
-            Print(msg),
-        )?;
+        draw_centered_text(out, flash_area, msg, Color::Yellow)?;
     }
 
     queue!(out, ResetColor)?;
     out.flush()?;
+    Ok(())
+}
+
+fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
+    let w = width.min(area.width);
+    let h = height.min(area.height);
+    let [centered] = Layout::horizontal([Constraint::Length(w)])
+        .flex(Flex::Center)
+        .areas(area);
+    Rect::new(centered.x, area.y, w, h)
+}
+
+fn draw_centered_text(out: &mut Stdout, area: Rect, text: &str, color: Color) -> Result<(), Box<dyn Error>> {
+    if area.width == 0 || area.height == 0 {
+        return Ok(());
+    }
+    let w = text.chars().count() as u16;
+    let target = centered_rect(area, w, 1);
+    queue!(out, SetForegroundColor(color), MoveTo(target.x, target.y), Print(text))?;
+    Ok(())
+}
+
+fn draw_centered_block(
+    out: &mut Stdout,
+    area: Rect,
+    rows: &[String; 5],
+    width: u16,
+    color: Color,
+) -> Result<(), Box<dyn Error>> {
+    if area.width == 0 || area.height == 0 {
+        return Ok(());
+    }
+    let target = centered_rect(area, width, GLYPH_H);
+    queue!(out, SetForegroundColor(color))?;
+    for (i, row) in rows.iter().enumerate() {
+        queue!(out, MoveTo(target.x, target.y + i as u16), Print(row))?;
+    }
     Ok(())
 }
 
