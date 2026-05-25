@@ -126,11 +126,6 @@ src/
 
 - [x] Port the countdown UI to [ratatui](https://github.com/ratatui/ratatui) —
       start by just adopting the layout/constraint pattern (no widget rewrite yet).
-- [ ] Add an optional second layout: the message rendered *over* the countdown
-      clock instead of below it.
-- [ ] `dash countdown --preview` (or similar) flag that shows the break screen
-      and exits on the first key event — for fast layout iteration without
-      sitting through a full break.
 - [ ] Manual refresh: re-run `--message-cmd` on demand during a break
       (spacebar by default), so updates to the source command propagate without
       waiting for the next break.
