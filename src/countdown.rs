@@ -41,7 +41,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
 
     let fifo_path = fifo_path.ok_or("--fifo is required")?;
 
-    let message = if message_cmd.trim().is_empty() {
+    let mut message = if message_cmd.trim().is_empty() {
         String::new()
     } else {
         capture_message(&message_cmd)
@@ -71,16 +71,28 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         let remaining = (total - elapsed).as_secs() as i64;
 
-        let mut got_input = false;
+        let mut got_flash = false;
+        let mut got_refresh = false;
         loop {
             match fifo.read(&mut buf) {
                 Ok(0) => break,
-                Ok(_) => got_input = true,
+                Ok(n) => {
+                    for b in &buf[..n] {
+                        match *b {
+                            b'R' => got_refresh = true,
+                            _ => got_flash = true,
+                        }
+                    }
+                }
                 Err(_) => break,
             }
         }
-        if got_input {
+        if got_flash {
             flash_until = Some(Instant::now() + FLASH_DURATION);
+        }
+        if got_refresh && !message_cmd.trim().is_empty() {
+            message = capture_message(&message_cmd);
+            last_secs = -1; // invalidate cache so next iteration redraws
         }
 
         let flash_active = flash_until.is_some_and(|t| Instant::now() < t);

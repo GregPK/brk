@@ -57,6 +57,12 @@ Note that the command inherits the environment of whatever launched `dash`,
 so under systemd you may need `Environment=PATH=%h/bin:/usr/local/bin:/usr/bin:/bin`
 in the unit file if your script lives in `~/bin`.
 
+**Manual refresh.** During a break, pressing **SPACE** re-runs `--message-cmd`
+and updates the displayed text — useful when your "current task" source changes
+mid-break. Other keys/clicks still trigger the "input blocked" flash as usual.
+Refreshes are rate-limited to once every 500 ms so holding the key doesn't
+spam the shell command.
+
 ## Auto-start (systemd user service)
 
 Create `~/.config/systemd/user/dash.service`:
@@ -126,7 +132,7 @@ src/
 
 - [x] Port the countdown UI to [ratatui](https://github.com/ratatui/ratatui) —
       start by just adopting the layout/constraint pattern (no widget rewrite yet).
-- [ ] Manual refresh: re-run `--message-cmd` on demand during a break
+- [x] Manual refresh: re-run `--message-cmd` on demand during a break
       (spacebar by default), so updates to the source command propagate without
       waiting for the next break.
 - [ ] Use [tachyonfx](https://github.com/ratatui/tachyonfx) with the wave

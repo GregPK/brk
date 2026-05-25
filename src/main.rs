@@ -44,4 +44,7 @@ fn print_help() {
     eprintln!("--message-cmd is optional; when set, its stdout is shown in big letters");
     eprintln!("below the timer (only the first non-empty line). Example:");
     eprintln!("  dash monitor --message-cmd ',ni text 2> /dev/null'");
+    eprintln!();
+    eprintln!("During a break, pressing SPACE re-runs --message-cmd and updates the");
+    eprintln!("displayed text. Other keys/clicks still flash the input-blocked message.");
 }
