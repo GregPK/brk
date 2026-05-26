@@ -11,7 +11,8 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::cursor::{Hide, Show};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+    disable_raw_mode, enable_raw_mode, size as terminal_size, EnterAlternateScreen,
+    LeaveAlternateScreen,
 };
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Style};
@@ -80,6 +81,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let mut last_secs: i64 = -1;
     let mut flash_until: Option<Instant> = None;
     let mut last_flash_drawn = false;
+    let mut last_size: Option<(u16, u16)> = None;
     let mut buf = [0u8; 256];
 
     let result = (|| -> Result<(), Box<dyn Error>> {
@@ -133,8 +135,17 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             let flash_active = flash_until.is_some_and(|t| Instant::now() < t);
             let animating = animation_until.is_some_and(|t| Instant::now() < t);
 
-            let need_redraw =
-                animating || remaining != last_secs || flash_active != last_flash_drawn;
+            // xterm starts at its initial geometry and resizes to fullscreen
+            // a moment later; force a redraw whenever the size changes so the
+            // first frame's small-area layout gets replaced once the WM
+            // finishes resizing.
+            let current_size = terminal_size().ok();
+            let size_changed = current_size.is_some() && current_size != last_size;
+
+            let need_redraw = animating
+                || size_changed
+                || remaining != last_secs
+                || flash_active != last_flash_drawn;
 
             if need_redraw {
                 let now = Instant::now();
@@ -152,6 +163,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
 
                 last_secs = remaining;
                 last_flash_drawn = flash_active;
+                last_size = current_size;
                 if !animating {
                     animation_until = None;
                 }
