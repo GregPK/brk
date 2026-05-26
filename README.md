@@ -61,7 +61,8 @@ in the unit file if your script lives in `~/bin`.
 and updates the displayed text — useful when your "current task" source changes
 mid-break. Other keys/clicks still trigger the "input blocked" flash as usual.
 Refreshes are rate-limited to once every 500 ms so holding the key doesn't
-spam the shell command.
+spam the shell command. The new message materializes with a wave-pattern
+coalesce effect ([tachyonfx](https://github.com/ratatui/tachyonfx)).
 
 ## Auto-start (systemd user service)
 
@@ -135,5 +136,9 @@ src/
 - [x] Manual refresh: re-run `--message-cmd` on demand during a break
       (spacebar by default), so updates to the source command propagate without
       waiting for the next break.
-- [ ] Use [tachyonfx](https://github.com/ratatui/tachyonfx) with the wave
+- [x] Use [tachyonfx](https://github.com/ratatui/tachyonfx) with the wave
       pattern as the refresh transition for the message block.
+- [ ] Make sure we can run several monitors at the same time (ie. micro brea (now)+ rest break (longer rest))
+- [ ] Add some kind of general status of the running monitors (let's start with activity time and percentage of done)
+- [ ] Is there a cross WM way to have a tray icon? What would it take to make it dynamic (ie progress bar or percent)
+
