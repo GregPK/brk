@@ -32,6 +32,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let mut fifo_path: Option<PathBuf> = None;
     let mut seconds: u32 = 0;
     let mut message_cmd: String = String::new();
+    let mut escape_key: String = String::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -43,12 +44,22 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             "--fifo" => fifo_path = Some(val.into()),
             "--seconds" => seconds = val.parse()?,
             "--message-cmd" => message_cmd = val.clone(),
+            "--escape-key" => escape_key = val.clone(),
             other => return Err(format!("unknown countdown flag: {other}").into()),
         }
         i += 2;
     }
 
     let fifo_path = fifo_path.ok_or("--fifo is required")?;
+
+    let flash_text = if escape_key.trim().is_empty() {
+        "Input blocked — wait for the timer to finish.".to_string()
+    } else {
+        format!(
+            "Input blocked — wait for the timer to finish.  ({} ends the break)",
+            escape_key.trim()
+        )
+    };
 
     let mut message = if message_cmd.trim().is_empty() {
         String::new()
@@ -154,8 +165,14 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
 
                 terminal.draw(|frame| {
                     let area = frame.area();
-                    let msg_area =
-                        draw_frame(frame, area, remaining as u32, flash_active, &message);
+                    let msg_area = draw_frame(
+                        frame,
+                        area,
+                        remaining as u32,
+                        flash_active,
+                        &message,
+                        &flash_text,
+                    );
                     if let Some(target) = msg_area {
                         effects.process_effects(delta.into(), frame.buffer_mut(), target);
                     }
@@ -187,6 +204,7 @@ fn draw_frame(
     remaining_secs: u32,
     flash: bool,
     message: &str,
+    flash_text: &str,
 ) -> Option<Rect> {
     let cols = area.width;
 
@@ -254,7 +272,7 @@ fn draw_frame(
     };
 
     if flash {
-        let flash_para = Paragraph::new("Input blocked — wait for the timer to finish.")
+        let flash_para = Paragraph::new(flash_text)
             .alignment(Alignment::Center)
             .style(Style::default().fg(Color::Yellow));
         frame.render_widget(flash_para, flash_area);

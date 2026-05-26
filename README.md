@@ -35,6 +35,7 @@ brk monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
 | `--activity-secs`   | 1800    | continuous activity that triggers a break    |
 | `--break-secs`      | 300     | length of the break                          |
 | `--message-cmd CMD` | *unset* | shell command whose first stdout line is shown in big letters below the timer |
+| `--escape-key KEY`  | F9      | key that ends any break immediately (fallback/dev hatch); `none` to disable |
 
 The `countdown` subcommand is what `brk` re-executes inside `xterm`; you
 don't normally invoke it by hand.
@@ -63,6 +64,14 @@ mid-break. Other keys/clicks still trigger the "input blocked" flash as usual.
 Refreshes are rate-limited to once every 500 ms so holding the key doesn't
 spam the shell command. The new message materializes with a wave-pattern
 coalesce effect ([tachyonfx](https://github.com/ratatui/tachyonfx)).
+
+**Escape key.** `--escape-key` (default **F9**) ends the current break
+immediately — an emergency exit and a convenience while developing/tuning.
+Accepts function keys (`F1`–`F12`) and common non-printing keys (`Escape`,
+`Pause`, `Home`, …); pass `none` to disable. When enabled and resolvable on
+your keymap, the key is named in the input-blocked message. Note that if your
+window manager already grabs the chosen key it won't reach `brk` — pick
+another in that case.
 
 ## Auto-start (systemd user service)
 
@@ -141,4 +150,5 @@ src/
 - [ ] Make sure we can run several monitors at the same time (ie. micro brea (now)+ rest break (longer rest))
 - [ ] Add some kind of general status of the running monitors (let's start with activity time and percentage of done)
 - [ ] Is there a cross WM way to have a tray icon? What would it take to make it dynamic (ie progress bar or percent)
+- [ ] Option for multi monitor fix
 
