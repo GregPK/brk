@@ -31,7 +31,7 @@ brk monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
 
 | flag                | default | meaning                                      |
 | ------------------- | ------- | -------------------------------------------- |
-| `--idle-reset-secs` | 300     | inactivity that resets the activity counter  |
+| `--idle-reset-secs` | =break-secs | inactivity that resets the activity counter (defaults to the break length) |
 | `--activity-secs`   | 1800    | continuous activity that triggers a break    |
 | `--break-secs`      | 300     | length of the break                          |
 | `--message-cmd CMD` | *unset* | shell command whose first stdout line is shown in big letters below the timer |

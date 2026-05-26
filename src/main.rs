@@ -40,7 +40,7 @@ fn print_help() {
     eprintln!("               [--message-cmd 'shell command'] [--escape-key KEY]");
     eprintln!("  brk countdown --fifo PATH --seconds N [--message-cmd 'shell command']");
     eprintln!();
-    eprintln!("Defaults: idle-reset=300s, activity=1800s, break=300s, escape-key=F9.");
+    eprintln!("Defaults: idle-reset=break-secs, activity=1800s, break=300s, escape-key=F9.");
     eprintln!("--message-cmd is optional; when set, its stdout is shown in big letters");
     eprintln!("below the timer (only the first non-empty line). Example:");
     eprintln!("  brk monitor --message-cmd ',ni text 2> /dev/null'");

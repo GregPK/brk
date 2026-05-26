@@ -49,7 +49,7 @@ fn keysym_for_key_name(name: &str) -> Option<u32> {
 }
 
 pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
-    let mut idle_reset_secs: u32 = 300;
+    let mut idle_reset_secs: Option<u32> = None;
     let mut activity_secs: u32 = 1800;
     let mut break_secs: u32 = 300;
     let mut message_cmd: String = String::new();
@@ -62,7 +62,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             .get(i + 1)
             .ok_or_else(|| format!("flag {flag} needs a value"))?;
         match flag {
-            "--idle-reset-secs" => idle_reset_secs = val.parse()?,
+            "--idle-reset-secs" => idle_reset_secs = Some(val.parse()?),
             "--activity-secs" => activity_secs = val.parse()?,
             "--break-secs" => break_secs = val.parse()?,
             "--message-cmd" => message_cmd = val.clone(),
@@ -71,6 +71,10 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         i += 2;
     }
+
+    // Default the idle-reset window to the break length: if you idle for as
+    // long as a break would last, the activity counter resets.
+    let idle_reset_secs = idle_reset_secs.unwrap_or(break_secs);
 
     // An empty value or "none" disables the escape key entirely.
     let escape_disabled = escape_key.trim().is_empty() || escape_key.eq_ignore_ascii_case("none");
