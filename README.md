@@ -36,6 +36,7 @@ brk monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
 | `--break-secs`      | 300     | length of the break                          |
 | `--message-cmd CMD` | *unset* | shell command whose first stdout line is shown in big letters below the timer |
 | `--escape-key KEY`  | F9      | key that ends any break immediately (fallback/dev hatch); `none` to disable |
+| `--blackout WINDOWS`| *none*  | local-time `HH:MM-HH:MM` windows (comma-separated, repeatable) where breaks are suppressed |
 
 The `countdown` subcommand is what `brk` re-executes inside `xterm`; you
 don't normally invoke it by hand.
@@ -72,6 +73,21 @@ Accepts function keys (`F1`–`F12`) and common non-printing keys (`Escape`,
 your keymap, the key is named in the input-blocked message. Note that if your
 window manager already grabs the chosen key it won't reach `brk` — pick
 another in that case.
+
+**Blackout windows.** `--blackout` suppresses breaks during one or more
+local-time windows — handy for recurring meetings you don't want interrupted:
+
+```
+brk monitor --blackout 09:30-10:00
+brk monitor --blackout 09:30-10:00,16:00-16:15      # comma-separated
+brk monitor --blackout 09:30-10:00 --blackout 13:00-13:30   # repeated
+```
+
+Times are `HH:MM` in your system's local timezone. A window where the start is
+later than the end is treated as crossing midnight (e.g. `23:30-00:15`). When
+the activity threshold is reached inside a window, the break is skipped and the
+activity counter is reset, so nothing fires during the window — and no break
+pops the instant it ends.
 
 ## Auto-start (systemd user service)
 

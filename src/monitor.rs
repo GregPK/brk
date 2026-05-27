@@ -54,6 +54,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let mut break_secs: u32 = 300;
     let mut message_cmd: String = String::new();
     let mut escape_key: String = "F9".to_string();
+    let mut blackout: Vec<(u32, u32)> = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -67,6 +68,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             "--break-secs" => break_secs = val.parse()?,
             "--message-cmd" => message_cmd = val.clone(),
             "--escape-key" => escape_key = val.clone(),
+            "--blackout" => blackout.extend(parse_blackout(val)?),
             other => return Err(format!("unknown monitor flag: {other}").into()),
         }
         i += 2;
@@ -97,6 +99,14 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         Some(sym) => lookup_keycode(&conn, sym)?,
         None => None,
     };
+
+    if !blackout.is_empty() {
+        let windows: Vec<String> = blackout
+            .iter()
+            .map(|(s, e)| format!("{:02}:{:02}-{:02}:{:02}", s / 60, s % 60, e / 60, e % 60))
+            .collect();
+        eprintln!("brk monitor: blackout windows: {}", windows.join(", "));
+    }
 
     let escape_label = if escape_disabled {
         "disabled".to_string()
@@ -131,6 +141,12 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         }
 
         if active_secs >= activity_secs {
+            if in_blackout(&blackout, current_local_minutes()) {
+                eprintln!("brk: activity threshold reached during blackout window, skipping break");
+                active_secs = 0;
+                announced_idle = false;
+                continue;
+            }
             eprintln!("brk: activity threshold reached, starting {break_secs}s break");
             run_break(
                 &conn,
@@ -145,6 +161,54 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             announced_idle = false;
         }
     }
+}
+
+/// Parses a comma-separated list of `HH:MM-HH:MM` windows into
+/// (start, end) pairs expressed as minutes since local midnight.
+fn parse_blackout(spec: &str) -> Result<Vec<(u32, u32)>, Box<dyn Error>> {
+    let mut out = Vec::new();
+    for part in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let (start, end) = part
+            .split_once('-')
+            .ok_or_else(|| format!("blackout window '{part}' must be HH:MM-HH:MM"))?;
+        out.push((parse_hhmm(start.trim())?, parse_hhmm(end.trim())?));
+    }
+    Ok(out)
+}
+
+/// Parses `HH:MM` into minutes since midnight (0..=1439).
+fn parse_hhmm(s: &str) -> Result<u32, Box<dyn Error>> {
+    let (h, m) = s
+        .split_once(':')
+        .ok_or_else(|| format!("time '{s}' must be HH:MM"))?;
+    let h: u32 = h.parse().map_err(|_| format!("bad hour in '{s}'"))?;
+    let m: u32 = m.parse().map_err(|_| format!("bad minute in '{s}'"))?;
+    if h > 23 || m > 59 {
+        return Err(format!("time '{s}' out of range (00:00-23:59)").into());
+    }
+    Ok(h * 60 + m)
+}
+
+/// Current local wall-clock time as minutes since midnight, via libc so we
+/// honor the system timezone without the `time` crate's offset caveats.
+fn current_local_minutes() -> u32 {
+    let mut now: libc::time_t = 0;
+    unsafe { libc::time(&mut now) };
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&now, &mut tm) };
+    (tm.tm_hour as u32) * 60 + (tm.tm_min as u32)
+}
+
+/// True if `now` (minutes since midnight) falls in any window. Windows where
+/// start > end are treated as crossing midnight (e.g. 23:30-00:15).
+fn in_blackout(windows: &[(u32, u32)], now: u32) -> bool {
+    windows.iter().any(|&(start, end)| {
+        if start <= end {
+            now >= start && now < end
+        } else {
+            now >= start || now < end
+        }
+    })
 }
 
 fn lookup_keycode(conn: &RustConnection, keysym: u32) -> Result<Option<u8>, Box<dyn Error>> {
@@ -311,4 +375,57 @@ fn open_fifo_write(path: &Path) -> Option<fs::File> {
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_hhmm_ok() {
+        assert_eq!(parse_hhmm("00:00").unwrap(), 0);
+        assert_eq!(parse_hhmm("09:30").unwrap(), 570);
+        assert_eq!(parse_hhmm("23:59").unwrap(), 1439);
+    }
+
+    #[test]
+    fn parse_hhmm_rejects_bad_input() {
+        assert!(parse_hhmm("24:00").is_err());
+        assert!(parse_hhmm("10:60").is_err());
+        assert!(parse_hhmm("9am").is_err());
+        assert!(parse_hhmm("10").is_err());
+    }
+
+    #[test]
+    fn parse_blackout_handles_list_and_whitespace() {
+        let w = parse_blackout("09:30-10:00, 16:00-16:15").unwrap();
+        assert_eq!(w, vec![(570, 600), (960, 975)]);
+        assert!(parse_blackout("").unwrap().is_empty());
+        assert!(parse_blackout("09:30").is_err());
+    }
+
+    #[test]
+    fn in_blackout_normal_window() {
+        let w = [(570, 600)]; // 09:30-10:00
+        assert!(!in_blackout(&w, 569)); // 09:29
+        assert!(in_blackout(&w, 570)); // 09:30 start is inclusive
+        assert!(in_blackout(&w, 599)); // 09:59
+        assert!(!in_blackout(&w, 600)); // 10:00 end is exclusive
+    }
+
+    #[test]
+    fn in_blackout_crosses_midnight() {
+        let w = [(1410, 15)]; // 23:30-00:15
+        assert!(in_blackout(&w, 1410)); // 23:30
+        assert!(in_blackout(&w, 1439)); // 23:59
+        assert!(in_blackout(&w, 0)); // 00:00
+        assert!(in_blackout(&w, 14)); // 00:14
+        assert!(!in_blackout(&w, 15)); // 00:15 exclusive
+        assert!(!in_blackout(&w, 700)); // mid-day
+    }
+
+    #[test]
+    fn in_blackout_empty_never_matches() {
+        assert!(!in_blackout(&[], 600));
+    }
 }

@@ -38,6 +38,7 @@ fn print_help() {
     eprintln!("Usage:");
     eprintln!("  brk monitor [--idle-reset-secs N] [--activity-secs N] [--break-secs N]");
     eprintln!("               [--message-cmd 'shell command'] [--escape-key KEY]");
+    eprintln!("               [--blackout HH:MM-HH:MM,...]");
     eprintln!("  brk countdown --fifo PATH --seconds N [--message-cmd 'shell command']");
     eprintln!();
     eprintln!("Defaults: idle-reset=break-secs, activity=1800s, break=300s, escape-key=F9.");
@@ -51,4 +52,8 @@ fn print_help() {
     eprintln!("--escape-key (default F9) ends any break immediately — a fallback/dev");
     eprintln!("hatch. Accepts F1-F12, Escape, Pause, etc. Use 'none' to disable. When");
     eprintln!("enabled it is shown in the input-blocked message.");
+    eprintln!();
+    eprintln!("--blackout suppresses breaks during local-time windows (repeatable, or");
+    eprintln!("comma-separated). Useful for recurring meetings. Example:");
+    eprintln!("  brk monitor --blackout 09:30-10:00,16:00-16:15");
 }
