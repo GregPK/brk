@@ -18,6 +18,7 @@ use x11rb::rust_connection::RustConnection;
 // XK_space; X11 keysym value for the spacebar.
 const XK_SPACE: u32 = 0x20;
 
+use crate::config::{self, Config};
 use crate::grab;
 
 /// Maps a human key name (e.g. "F9", "Escape") to its X11 keysym.
@@ -49,13 +50,13 @@ fn keysym_for_key_name(name: &str) -> Option<u32> {
 }
 
 pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
-    let mut idle_reset_secs: Option<u32> = None;
-    let mut activity_secs: u32 = 1800;
-    let mut break_secs: u32 = 300;
-    let mut message_cmd: String = String::new();
-    let mut escape_key: String = "F9".to_string();
-    let mut blackout: Vec<(u32, u32)> = Vec::new();
-    let mut blackout_cmd: String = String::new();
+    // Parse CLI args into a partial Config; --config-file / --save-config
+    // are handled separately because they control file I/O, not behavior.
+    let mut cli_cfg = Config::default();
+    let mut config_arg: Option<String> = None;
+    let mut save_arg: Option<String> = None;
+    let mut blackout_strs: Vec<String> = Vec::new();
+    let mut blackout_set = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -64,21 +65,80 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             .get(i + 1)
             .ok_or_else(|| format!("flag {flag} needs a value"))?;
         match flag {
-            "--idle-reset-secs" => idle_reset_secs = Some(val.parse()?),
-            "--activity-secs" => activity_secs = val.parse()?,
-            "--break-secs" => break_secs = val.parse()?,
-            "--message-cmd" => message_cmd = val.clone(),
-            "--escape-key" => escape_key = val.clone(),
-            "--blackout" => blackout.extend(parse_blackout(val)?),
-            "--blackout-cmd" => blackout_cmd = val.clone(),
+            "--config-file" | "-c" => config_arg = Some(val.clone()),
+            "--save-config" => save_arg = Some(val.clone()),
+            "--idle-reset-secs" => cli_cfg.idle_reset_secs = Some(val.parse()?),
+            "--activity-secs" => cli_cfg.activity_secs = Some(val.parse()?),
+            "--break-secs" => cli_cfg.break_secs = Some(val.parse()?),
+            "--message-cmd" => cli_cfg.message_cmd = Some(val.clone()),
+            "--escape-key" => cli_cfg.escape_key = Some(val.clone()),
+            "--blackout" => {
+                // Accept "HH:MM-HH:MM,HH:MM-HH:MM" within one flag, and accumulate
+                // across repeated --blackout occurrences.
+                for part in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    blackout_strs.push(part.to_string());
+                }
+                blackout_set = true;
+            }
+            "--blackout-cmd" => cli_cfg.blackout_cmd = Some(val.clone()),
             other => return Err(format!("unknown monitor flag: {other}").into()),
         }
         i += 2;
     }
+    if blackout_set {
+        cli_cfg.blackout = Some(blackout_strs);
+    }
 
-    // Default the idle-reset window to the break length: if you idle for as
-    // long as a break would last, the activity counter resets.
-    let idle_reset_secs = idle_reset_secs.unwrap_or(break_secs);
+    // --save-config writes only what was set on the CLI, refusing to overwrite.
+    if let Some(target) = save_arg {
+        let path = config::resolve_config_path(&target);
+        config::save_config(&path, &cli_cfg)?;
+        eprintln!("brk: saved config to {}", path.display());
+        return Ok(());
+    }
+
+    // Load config file: explicit -c is required; the default path is silently
+    // skipped if absent. Either way, validate the file early.
+    let file_cfg = if let Some(arg) = config_arg.as_deref() {
+        let path = config::resolve_config_path(arg);
+        let cfg = config::load_config(&path)?;
+        eprintln!("brk: loaded config from {}", path.display());
+        cfg
+    } else {
+        let path = config::default_config_path();
+        if path.exists() {
+            let cfg = config::load_config(&path)?;
+            eprintln!("brk: loaded config from {}", path.display());
+            cfg
+        } else {
+            Config::default()
+        }
+    };
+
+    // CLI overrides file values.
+    let mut cfg = file_cfg;
+    cfg.merge(cli_cfg);
+
+    // Resolve to concrete values, applying hardcoded defaults to anything
+    // that's still None. idle-reset still inherits break length when unset.
+    let break_secs = cfg.break_secs.unwrap_or(300);
+    let activity_secs = cfg.activity_secs.unwrap_or(1800);
+    let idle_reset_secs = cfg.idle_reset_secs.unwrap_or(break_secs);
+    let message_cmd = cfg.message_cmd.unwrap_or_default();
+    let escape_key = cfg.escape_key.unwrap_or_else(|| "F9".to_string());
+    let blackout_cmd = cfg.blackout_cmd.unwrap_or_default();
+
+    // Each blackout string is a single HH:MM-HH:MM window (TOML array entries
+    // are pre-split; the CLI parser already comma-split into individual strings).
+    let blackout: Vec<(u32, u32)> = cfg
+        .blackout
+        .unwrap_or_default()
+        .iter()
+        .map(|s| parse_blackout(s))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .collect();
 
     // An empty value or "none" disables the escape key entirely.
     let escape_disabled = escape_key.trim().is_empty() || escape_key.eq_ignore_ascii_case("none");

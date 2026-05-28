@@ -1,3 +1,4 @@
+mod config;
 mod countdown;
 mod grab;
 mod monitor;
@@ -36,7 +37,8 @@ fn print_help() {
     eprintln!("brk — forced-break activity monitor");
     eprintln!();
     eprintln!("Usage:");
-    eprintln!("  brk monitor [--idle-reset-secs N] [--activity-secs N] [--break-secs N]");
+    eprintln!("  brk monitor [-c CONFIG] [--save-config NAME-OR-PATH]");
+    eprintln!("               [--idle-reset-secs N] [--activity-secs N] [--break-secs N]");
     eprintln!("               [--message-cmd 'shell command'] [--escape-key KEY]");
     eprintln!("               [--blackout HH:MM-HH:MM,...] [--blackout-cmd 'shell command']");
     eprintln!("  brk countdown --fifo PATH --seconds N [--message-cmd 'shell command']");
@@ -62,4 +64,11 @@ fn print_help() {
     eprintln!("exit 0 = yes, non-zero = no. Example (suppress while mic is in use, i.e.");
     eprintln!("you're in a meeting — works for Zoom/Meet/Teams/Slack on Pulse/PipeWire):");
     eprintln!("  brk monitor --blackout-cmd '[ -z \"$(pactl list source-outputs short)\" ]'");
+    eprintln!();
+    eprintln!("Config: -c / --config-file loads TOML options from a file. CLI flags");
+    eprintln!("override file values. A bare name resolves under $XDG_CONFIG_HOME/brk/,");
+    eprintln!("e.g. '-c long-break' → ~/.config/brk/long-break.toml. The default config");
+    eprintln!("path ($XDG_CONFIG_HOME/brk/config.toml) is loaded automatically when");
+    eprintln!("present. --save-config writes the CLI-supplied options to a new file");
+    eprintln!("(refuses to overwrite) and exits.");
 }

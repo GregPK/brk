@@ -8,6 +8,8 @@ x11rb = { version = "0.13", features = ["screensaver"] }
 libc = "0.2"
 ratatui = "0.30"
 tachyonfx = "0.25"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
 
 [profile.release]
 lto = true

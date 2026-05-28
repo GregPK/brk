@@ -38,6 +38,8 @@ brk monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
 | `--escape-key KEY`  | F9      | key that ends any break immediately (fallback/dev hatch); `none` to disable |
 | `--blackout WINDOWS`| *none*  | local-time `HH:MM-HH:MM` windows (comma-separated, repeatable) where breaks are suppressed |
 | `--blackout-cmd CMD`| *unset* | shell command run at each break decision; non-zero exit suppresses the break |
+| `-c`, `--config-file` | `$XDG_CONFIG_HOME/brk/config.toml` if present | load options from a TOML file (CLI overrides values from it) |
+| `--save-config NAME` | — | write CLI-supplied options to a new TOML file and exit; refuses to overwrite |
 
 The `countdown` subcommand is what `brk` re-executes inside `xterm`; you
 don't normally invoke it by hand.
@@ -123,6 +125,59 @@ so a misconfigured command can't silently disable every break.
 
 Both `--blackout` and `--blackout-cmd` can be used together; a break is
 suppressed if *either* says so.
+
+## Configuration file
+
+`brk` reads options from a TOML file. By default it looks at
+`$XDG_CONFIG_HOME/brk/config.toml` (typically `~/.config/brk/config.toml`) and
+silently uses it if present. `-c` / `--config-file` selects a different file —
+and accepts a *shorthand name* that resolves under the same directory:
+
+```
+brk monitor                         # ~/.config/brk/config.toml if present
+brk monitor -c long-break           # ~/.config/brk/long-break.toml
+brk monitor -c ./local.toml         # explicit relative path
+brk monitor -c /etc/brk.toml        # explicit absolute path
+```
+
+A bareword (no `/`, no extension) is treated as a shorthand name; anything
+else is used verbatim. **Command-line flags always override file values.**
+
+### Writing a config
+
+`--save-config NAME-OR-PATH` writes whatever options you set on the command
+line to a new file and exits. It refuses to overwrite an existing file, and
+uses the same shorthand resolution as `-c`:
+
+```
+brk monitor \
+    --break-secs 600 --activity-secs 2700 \
+    --message-cmd ',ni text 2> /dev/null' \
+    --blackout 09:30-10:00 \
+    --save-config long-break
+```
+
+That writes `~/.config/brk/long-break.toml`. Defaults are *not* baked in —
+only the values you explicitly passed are saved, so when the project's
+defaults evolve you'll pick the new ones up automatically.
+
+### File format
+
+TOML, kebab-case keys matching the CLI flag names. Unknown keys are an
+error (catches typos):
+
+```toml
+break-secs = 600
+activity-secs = 2700
+idle-reset-secs = 600      # optional; defaults to break-secs when absent
+message-cmd = ",ni text 2> /dev/null"
+escape-key = "F9"          # or "none" to disable
+blackout = ["09:30-10:00", "14:00-14:30"]
+blackout-cmd = '[ -z "$(pactl list source-outputs short)" ]'
+```
+
+For `blackout`, the CLI form `--blackout 09:30-10:00,14:00-14:30` replaces
+the file's list entirely (the field doesn't merge — set it in one place).
 
 ## Auto-start (systemd user service)
 
