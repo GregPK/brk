@@ -37,6 +37,7 @@ brk monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
 | `--message-cmd CMD` | *unset* | shell command whose first stdout line is shown in big letters below the timer |
 | `--escape-key KEY`  | F9      | key that ends any break immediately (fallback/dev hatch); `none` to disable |
 | `--blackout WINDOWS`| *none*  | local-time `HH:MM-HH:MM` windows (comma-separated, repeatable) where breaks are suppressed |
+| `--blackout-cmd CMD`| *unset* | shell command run at each break decision; non-zero exit suppresses the break |
 
 The `countdown` subcommand is what `brk` re-executes inside `xterm`; you
 don't normally invoke it by hand.
@@ -88,6 +89,40 @@ later than the end is treated as crossing midnight (e.g. `23:30-00:15`). When
 the activity threshold is reached inside a window, the break is skipped and the
 activity counter is reset, so nothing fires during the window — and no break
 pops the instant it ends.
+
+**Calendar-aware blackouts.** `--blackout-cmd` runs an arbitrary shell command
+at each break decision. **Exit 0 means "no blackout, go ahead and break"**;
+**non-zero means "blackout, suppress this break"** (and reset the counter,
+same as a time window). Use it to consult a calendar, check whether a focus
+app is running, etc.:
+
+Remember the polarity: the command answers *"is it OK to break right now?"* —
+exit **0 means yes (proceed)**, non-zero means no (suppress). So an
+"in a meeting" check has to *fail* when you're in a meeting.
+
+```
+# Mic idle (= not in a meeting) → exit 0 → OK to break.
+# Mic active (= in a meeting)   → exit 1 → suppress.
+# Works with PulseAudio and PipeWire's pulse compat layer.
+brk monitor --blackout-cmd '[ -z "$(pactl list source-outputs short)" ]'
+
+# Via window titles — leading ! inverts the pipeline:
+#   match    → grep exits 0 → ! → 1 → suppress
+#   no match → grep exits 1 → ! → 0 → OK to break
+brk monitor --blackout-cmd '! wmctrl -l | grep -qi "zoom meeting\|google meet\|microsoft teams"'
+
+# Calendar: suppress when gcalcli reports any event happening right now.
+brk monitor --blackout-cmd '! gcalcli agenda --nostarted --military "$(date +%H:%M)" "$(date -d +1min +%H:%M)" | grep -q .'
+```
+
+The command runs via `sh -c` and inherits the monitor's environment. It runs
+synchronously, so keep it fast (a few seconds at most) — a hanging command
+will delay the break decision. If the command fails to spawn at all (e.g. the
+script doesn't exist), the error is logged and the break is *not* suppressed,
+so a misconfigured command can't silently disable every break.
+
+Both `--blackout` and `--blackout-cmd` can be used together; a break is
+suppressed if *either* says so.
 
 ## Auto-start (systemd user service)
 

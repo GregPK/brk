@@ -55,6 +55,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let mut message_cmd: String = String::new();
     let mut escape_key: String = "F9".to_string();
     let mut blackout: Vec<(u32, u32)> = Vec::new();
+    let mut blackout_cmd: String = String::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -69,6 +70,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             "--message-cmd" => message_cmd = val.clone(),
             "--escape-key" => escape_key = val.clone(),
             "--blackout" => blackout.extend(parse_blackout(val)?),
+            "--blackout-cmd" => blackout_cmd = val.clone(),
             other => return Err(format!("unknown monitor flag: {other}").into()),
         }
         i += 2;
@@ -141,8 +143,15 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         }
 
         if active_secs >= activity_secs {
-            if in_blackout(&blackout, current_local_minutes()) {
-                eprintln!("brk: activity threshold reached during blackout window, skipping break");
+            let by_window = in_blackout(&blackout, current_local_minutes());
+            let by_cmd = !by_window && cmd_says_blackout(&blackout_cmd);
+            if by_window || by_cmd {
+                let reason = if by_window {
+                    "time window"
+                } else {
+                    "--blackout-cmd returned non-zero"
+                };
+                eprintln!("brk: activity threshold reached, but in blackout ({reason}); skipping break");
                 active_secs = 0;
                 announced_idle = false;
                 continue;
@@ -197,6 +206,24 @@ fn current_local_minutes() -> u32 {
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     unsafe { libc::localtime_r(&now, &mut tm) };
     (tm.tm_hour as u32) * 60 + (tm.tm_min as u32)
+}
+
+/// Runs `cmd` via `sh -c` and returns true when the command exits non-zero
+/// (the agreed "blackout" signal). Empty cmd means no check; spawn failure
+/// is logged and treated as "no blackout" so a misconfigured command can't
+/// silently suppress every break.
+fn cmd_says_blackout(cmd: &str) -> bool {
+    let cmd = cmd.trim();
+    if cmd.is_empty() {
+        return false;
+    }
+    match Command::new("sh").arg("-c").arg(cmd).status() {
+        Ok(status) => !status.success(),
+        Err(e) => {
+            eprintln!("brk: failed to run --blackout-cmd: {e}");
+            false
+        }
+    }
 }
 
 /// True if `now` (minutes since midnight) falls in any window. Windows where
@@ -427,5 +454,24 @@ mod tests {
     #[test]
     fn in_blackout_empty_never_matches() {
         assert!(!in_blackout(&[], 600));
+    }
+
+    #[test]
+    fn cmd_blackout_empty_is_not_blackout() {
+        assert!(!cmd_says_blackout(""));
+        assert!(!cmd_says_blackout("   "));
+    }
+
+    #[test]
+    fn cmd_blackout_zero_exit_is_not_blackout() {
+        assert!(!cmd_says_blackout("true"));
+        assert!(!cmd_says_blackout("exit 0"));
+    }
+
+    #[test]
+    fn cmd_blackout_nonzero_exit_is_blackout() {
+        assert!(cmd_says_blackout("false"));
+        assert!(cmd_says_blackout("exit 1"));
+        assert!(cmd_says_blackout("exit 42"));
     }
 }
