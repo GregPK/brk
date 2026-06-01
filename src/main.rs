@@ -1,3 +1,4 @@
+mod cmd;
 mod config;
 mod countdown;
 mod grab;

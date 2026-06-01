@@ -1,7 +1,6 @@
 use std::error::Error;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -224,23 +223,7 @@ pub fn parse_webhook_lines(text: &str) -> (Vec<Webhook>, Vec<String>) {
 /// lines. Non-zero exit and spawn failure both bubble up as errors; the
 /// caller logs and falls back to the static list.
 pub fn run_cmd(cmd: &str) -> Result<Vec<Webhook>, Box<dyn Error>> {
-    let output = Command::new("sh")
-        .arg("-c")
-        .arg(cmd)
-        .output()
-        .map_err(|e| format!("spawn: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "--webhook-cmd exited {}",
-            output
-                .status
-                .code()
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "?".to_string())
-        )
-        .into());
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = crate::cmd::output(cmd).map_err(|e| format!("--webhook-cmd {e}"))?;
     let (webhooks, diags) = parse_webhook_lines(&stdout);
     for d in &diags {
         eprintln!("brk: --webhook-cmd: {d}");

@@ -321,13 +321,13 @@ fn current_local_minutes() -> u32 {
 /// (the agreed "blackout" signal). Empty cmd means no check; spawn failure
 /// is logged and treated as "no blackout" so a misconfigured command can't
 /// silently suppress every break.
-fn cmd_says_blackout(cmd: &str) -> bool {
-    let cmd = cmd.trim();
-    if cmd.is_empty() {
+fn cmd_says_blackout(blackout_cmd: &str) -> bool {
+    let trimmed = blackout_cmd.trim();
+    if trimmed.is_empty() {
         return false;
     }
-    match Command::new("sh").arg("-c").arg(cmd).status() {
-        Ok(status) => !status.success(),
+    match crate::cmd::succeeded(trimmed) {
+        Ok(ok) => !ok, // exit 0 = OK to break = not blackout
         Err(e) => {
             eprintln!("brk: failed to run --blackout-cmd: {e}");
             false

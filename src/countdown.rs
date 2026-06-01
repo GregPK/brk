@@ -3,7 +3,6 @@ use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
-use std::process::Command;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -291,17 +290,8 @@ fn draw_frame(
     msg_area
 }
 
-fn capture_message(cmd: &str) -> String {
-    let output = Command::new("sh").arg("-c").arg(cmd).output();
-    let raw = match output {
-        Ok(o) if o.status.success() => o.stdout,
-        _ => return String::new(),
-    };
-    String::from_utf8_lossy(&raw)
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .map(|l| l.trim().to_string())
-        .unwrap_or_default()
+fn capture_message(message_cmd: &str) -> String {
+    crate::cmd::first_line_or_empty(message_cmd)
 }
 
 fn render_big(s: &str) -> [String; 5] {
