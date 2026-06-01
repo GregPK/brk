@@ -181,10 +181,10 @@ pub(crate) fn run_break(ctx: BreakContext<'_>) -> Result<(), Box<dyn Error>> {
         sleep(Duration::from_millis(20));
     }
 
+    // Cleanup order: ungrab → stop webhook listener → kill+reap xterm → fifo.
+    // RAII does the work; explicit `drop` is just to fix the ordering.
     drop(guard);
-    if let Some(listener) = webhook_listener {
-        listener.stop();
-    }
+    drop(webhook_listener);
     let _ = xterm.kill();
     let _ = xterm.wait();
     let _ = fs::remove_file(&fifo_path);

@@ -30,24 +30,19 @@ impl Listener {
     pub fn port(&self) -> u16 {
         self.port
     }
+}
 
-    pub fn stop(mut self) {
-        self.shutdown();
-    }
-
-    fn shutdown(&mut self) {
+/// Cleanup is RAII-only: dropping the [`Listener`] stops the thread and
+/// joins it. Eager callers `drop(listener)` to release resources at a
+/// known program point; otherwise scope-end is enough.
+impl Drop for Listener {
+    fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(h) = self.handle.take() {
             // Wake the (otherwise sleeping) accept loop by connecting.
             let _ = TcpStream::connect(("127.0.0.1", self.port));
             let _ = h.join();
         }
-    }
-}
-
-impl Drop for Listener {
-    fn drop(&mut self) {
-        self.shutdown();
     }
 }
 
@@ -329,7 +324,7 @@ mod tests {
         thread::sleep(Duration::from_millis(50));
         assert!(rx.try_recv().is_ok());
 
-        l.stop();
+        drop(l);
     }
 
     #[test]
@@ -340,14 +335,14 @@ mod tests {
         assert!(resp.contains("matched"), "got: {resp}");
         thread::sleep(Duration::from_millis(50));
         assert!(rx.try_recv().is_ok());
-        l.stop();
+        drop(l);
     }
 
     #[test]
     fn listener_stops_quickly() {
         let (l, _rx) = start_listener(0, "foo".to_string()).unwrap();
         let start = std::time::Instant::now();
-        l.stop();
+        drop(l);
         assert!(
             start.elapsed() < Duration::from_millis(300),
             "stop took {:?}",
