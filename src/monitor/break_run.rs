@@ -18,6 +18,7 @@ use x11rb::rust_connection::RustConnection;
 
 use crate::config::Webhook;
 use crate::grab;
+use crate::ipc::MonitorEvent;
 use crate::webhook;
 
 /// Everything one break needs from the outer monitor loop. Carries the
@@ -141,12 +142,14 @@ pub(crate) fn run_break(ctx: BreakContext<'_>) -> Result<(), Box<dyn Error>> {
                 }
             }
 
-            let signal = classify_event(&ev, ctx.space_keycode);
-            let Some(signal) = signal else { continue };
+            let event = classify_event(&ev, ctx.space_keycode);
+            let Some(event) = event else { continue };
 
-            let (last, byte, min_gap) = match signal {
-                Signal::Refresh => (&mut last_refresh, b'R', Duration::from_millis(500)),
-                Signal::Flash => (&mut last_flash, b'.', Duration::from_millis(100)),
+            let (last, min_gap) = match event {
+                MonitorEvent::RefreshMessage => {
+                    (&mut last_refresh, Duration::from_millis(500))
+                }
+                MonitorEvent::Flash => (&mut last_flash, Duration::from_millis(100)),
             };
             if last.elapsed() < min_gap {
                 continue;
@@ -157,7 +160,7 @@ pub(crate) fn run_break(ctx: BreakContext<'_>) -> Result<(), Box<dyn Error>> {
             }
             let mut clear_writer = false;
             if let Some(w) = fifo_writer.as_mut() {
-                if w.write_all(&[byte]).is_err() {
+                if w.write_all(&[event.encode()]).is_err() {
                     clear_writer = true;
                 } else {
                     let _ = w.flush();
@@ -191,21 +194,16 @@ pub(crate) fn run_break(ctx: BreakContext<'_>) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-enum Signal {
-    Refresh,
-    Flash,
-}
-
-fn classify_event(ev: &Event, space_keycode: Option<u8>) -> Option<Signal> {
+fn classify_event(ev: &Event, space_keycode: Option<u8>) -> Option<MonitorEvent> {
     match ev {
         Event::KeyPress(kp) => {
             if Some(kp.detail) == space_keycode {
-                Some(Signal::Refresh)
+                Some(MonitorEvent::RefreshMessage)
             } else {
-                Some(Signal::Flash)
+                Some(MonitorEvent::Flash)
             }
         }
-        Event::ButtonPress(_) | Event::MotionNotify(_) => Some(Signal::Flash),
+        Event::ButtonPress(_) | Event::MotionNotify(_) => Some(MonitorEvent::Flash),
         _ => None,
     }
 }

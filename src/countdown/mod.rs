@@ -26,6 +26,8 @@ use tachyonfx::pattern::WavePattern;
 use tachyonfx::wave::{Oscillator, WaveLayer};
 use tachyonfx::{fx, EffectManager};
 
+use crate::ipc::MonitorEvent;
+
 mod glyphs;
 mod layout;
 
@@ -121,9 +123,13 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                     Ok(0) => break,
                     Ok(n) => {
                         for b in &buf[..n] {
-                            match *b {
-                                b'R' => got_refresh = true,
-                                _ => got_flash = true,
+                            match MonitorEvent::decode(*b) {
+                                Some(MonitorEvent::RefreshMessage) => got_refresh = true,
+                                Some(MonitorEvent::Flash) => got_flash = true,
+                                // Unknown tag — treat as flash so it still
+                                // surfaces something visible but doesn't
+                                // misfire as a refresh.
+                                None => got_flash = true,
                             }
                         }
                     }

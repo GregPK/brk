@@ -2,6 +2,7 @@ mod cmd;
 mod config;
 mod countdown;
 mod grab;
+mod ipc;
 mod monitor;
 mod settings;
 mod webhook;
