@@ -38,6 +38,9 @@ brk monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
 | `--escape-key KEY`  | F9      | key that ends any break immediately (fallback/dev hatch); `none` to disable |
 | `--blackout WINDOWS`| *none*  | local-time `HH:MM-HH:MM` windows (comma-separated, repeatable) where breaks are suppressed |
 | `--blackout-cmd CMD`| *unset* | shell command run at each break decision; non-zero exit suppresses the break |
+| `--webhook 'P:M'`   | *none*  | webhook entry — payload `P` paired with message `M`. Repeatable; one is picked at random per break |
+| `--webhook-cmd CMD` | *unset* | shell command that produces webhooks dynamically (one `payload: message` per line on stdout) |
+| `--webhook-port N`  | 8765    | localhost port for the webhook HTTP listener |
 | `-c`, `--config-file` | `$XDG_CONFIG_HOME/brk/config.toml` if present | load options from a TOML file (CLI overrides values from it) |
 | `--save-config NAME` | — | write CLI-supplied options to a new TOML file and exit; refuses to overwrite |
 
@@ -125,6 +128,71 @@ so a misconfigured command can't silently disable every break.
 
 Both `--blackout` and `--blackout-cmd` can be used together; a break is
 suppressed if *either* says so.
+
+**Webhook completion.** A break can also be ended by an external HTTP POST.
+Each webhook entry pairs a plaintext **payload** with a **message**. When a
+break is due, `brk` picks one webhook at random, shows its message instead of
+the `--message-cmd` output, and listens on `http://127.0.0.1:<port>/` for a
+POST whose body matches *that* webhook's payload. Matching → break ends;
+other payloads → 200 with body `ignored`.
+
+```
+brk monitor \
+    --webhook 'drink-water:Drink some water' \
+    --webhook 'stand-up:Stand up and stretch' \
+    --webhook-port 8765
+```
+
+Or in TOML:
+
+```toml
+webhook-port = 8765
+
+[[webhooks]]
+payload = "drink-water"
+message = "Drink some water"
+
+[[webhooks]]
+payload = "stand-up"
+message = "Stand up and stretch"
+```
+
+Testing from another shell while the break is up:
+
+```
+curl --data-binary 'drink-water' http://127.0.0.1:8765/    # ends the break
+curl --data-binary 'wrong'        http://127.0.0.1:8765/   # ignored
+```
+
+**Dynamic webhooks via `--webhook-cmd`.** Mirrors `--message-cmd` /
+`--blackout-cmd`: `brk` runs the command at the start of each break and reads
+`payload: message` lines from its stdout (one per line, split on the first
+`:`). Use this when the right (payload, message) depends on context — current
+calendar event, focused window, etc.
+
+```
+brk monitor --webhook-cmd '
+  if [ "$(date +%H)" -lt 12 ]; then
+    echo "morning-stretch: Morning stretch"
+  else
+    echo "afternoon-walk: Take a short walk"
+  fi
+'
+```
+
+When `--webhook-cmd` is set, its stdout replaces the static `[[webhooks]]`
+list for that break. On cmd failure or empty/all-malformed output, `brk`
+logs a warning and falls back to the static list (timer-only if neither
+yields any).
+
+When a webhook is active for a break, the selected webhook's message replaces
+whatever `--message-cmd` would have produced, and the SPACE refresh is a
+no-op because the message is static for the duration of the break. The timer
+and `--escape-key` still end the break the usual way.
+
+The HTTP listener binds to **127.0.0.1 only** — no auth; matching is the
+security model. Lifetime is exactly the break: it starts after the X grab
+and stops on cleanup.
 
 ## Configuration file
 

@@ -18,8 +18,9 @@ use x11rb::rust_connection::RustConnection;
 // XK_space; X11 keysym value for the spacebar.
 const XK_SPACE: u32 = 0x20;
 
-use crate::config::{self, Config};
+use crate::config::{self, Config, Webhook};
 use crate::grab;
+use crate::webhook;
 
 /// Maps a human key name (e.g. "F9", "Escape") to its X11 keysym.
 /// Covers function keys and a handful of common non-printing keys —
@@ -81,6 +82,21 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 blackout_set = true;
             }
             "--blackout-cmd" => cli_cfg.blackout_cmd = Some(val.clone()),
+            "--webhook" => {
+                let (p, m) = val.split_once(':').ok_or_else(|| {
+                    format!("--webhook needs 'payload:message', got: {val}")
+                })?;
+                let p = p.trim();
+                if p.is_empty() {
+                    return Err("--webhook: empty payload".into());
+                }
+                cli_cfg.webhooks.get_or_insert_with(Vec::new).push(Webhook {
+                    payload: p.to_string(),
+                    message: m.trim().to_string(),
+                });
+            }
+            "--webhook-port" => cli_cfg.webhook_port = Some(val.parse()?),
+            "--webhook-cmd" => cli_cfg.webhook_cmd = Some(val.clone()),
             other => return Err(format!("unknown monitor flag: {other}").into()),
         }
         i += 2;
@@ -127,6 +143,9 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let message_cmd = cfg.message_cmd.unwrap_or_default();
     let escape_key = cfg.escape_key.unwrap_or_else(|| "F9".to_string());
     let blackout_cmd = cfg.blackout_cmd.unwrap_or_default();
+    let webhooks_static: Vec<Webhook> = cfg.webhooks.unwrap_or_default();
+    let webhook_port: u16 = cfg.webhook_port.unwrap_or(8765);
+    let webhook_cmd: String = cfg.webhook_cmd.unwrap_or_default();
 
     // Each blackout string is a single HH:MM-HH:MM window (TOML array entries
     // are pre-split; the CLI parser already comma-split into individual strings).
@@ -216,6 +235,34 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 announced_idle = false;
                 continue;
             }
+            // Resolve the webhook candidates for THIS break: dynamic cmd
+            // first (replaces static), else static config. Random selection
+            // picks one entry; if the list is empty, no webhook for this break.
+            let candidates: Vec<Webhook> = if !webhook_cmd.trim().is_empty() {
+                match webhook::run_cmd(&webhook_cmd) {
+                    Ok(list) if !list.is_empty() => list,
+                    Ok(_) => {
+                        eprintln!(
+                            "brk: --webhook-cmd returned no usable webhooks; falling back to static list"
+                        );
+                        webhooks_static.clone()
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "brk: --webhook-cmd failed: {e}; falling back to static list"
+                        );
+                        webhooks_static.clone()
+                    }
+                }
+            } else {
+                webhooks_static.clone()
+            };
+            let selected = if candidates.is_empty() {
+                None
+            } else {
+                Some(candidates[webhook::pick_index(candidates.len())].clone())
+            };
+
             eprintln!("brk: activity threshold reached, starting {break_secs}s break");
             run_break(
                 &conn,
@@ -225,6 +272,8 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 space_keycode,
                 escape_keycode,
                 escape_hint.as_deref(),
+                selected.as_ref(),
+                webhook_port,
             )?;
             active_secs = 0;
             announced_idle = false;
@@ -324,6 +373,8 @@ fn run_break(
     space_keycode: Option<u8>,
     escape_keycode: Option<u8>,
     escape_hint: Option<&str>,
+    webhook: Option<&Webhook>,
+    webhook_port: u16,
 ) -> Result<(), Box<dyn Error>> {
     let pid = std::process::id();
     let fifo_path: PathBuf = format!("/tmp/brk-flash-{pid}").into();
@@ -354,7 +405,16 @@ fn run_break(
     .arg(&fifo_path)
     .arg("--seconds")
     .arg(seconds.to_string());
-    if !message_cmd.trim().is_empty() {
+    // Webhook mode supplies a static message; otherwise the existing
+    // --message-cmd path runs in the countdown subprocess.
+    if let Some(w) = webhook {
+        cmd.arg("--message-text").arg(&w.message);
+        if !message_cmd.trim().is_empty() {
+            eprintln!(
+                "brk: --message-cmd is set but webhook mode is active for this break; using webhook message instead"
+            );
+        }
+    } else if !message_cmd.trim().is_empty() {
         cmd.arg("--message-cmd").arg(message_cmd);
     }
     if let Some(hint) = escape_hint {
@@ -371,6 +431,28 @@ fn run_break(
     sleep(Duration::from_millis(250));
 
     let guard = grab::grab_all(conn, root)?;
+
+    // Spin up the webhook HTTP listener if a webhook was selected. Bind
+    // failure is logged and the break falls back to timer-only.
+    let (webhook_listener, webhook_rx) = if let Some(w) = webhook {
+        match webhook::start_listener(webhook_port, w.payload.clone()) {
+            Ok((listener, rx)) => {
+                eprintln!(
+                    "brk: listening for webhook '{}' on http://127.0.0.1:{}/",
+                    w.payload, webhook_port
+                );
+                (Some(listener), Some(rx))
+            }
+            Err(e) => {
+                eprintln!(
+                    "brk: failed to start webhook listener on {webhook_port}: {e}; using timer only"
+                );
+                (None, None)
+            }
+        }
+    } else {
+        (None, None)
+    };
 
     let deadline = Instant::now() + Duration::from_secs(u64::from(seconds));
     let mut fifo_writer: Option<fs::File> = open_fifo_write(&fifo_path);
@@ -427,10 +509,20 @@ fn run_break(
         if escaped {
             break;
         }
+        // Webhook completion: same exit gate as the escape key.
+        if let Some(rx) = webhook_rx.as_ref() {
+            if rx.try_recv().is_ok() {
+                eprintln!("brk: webhook payload received, ending break early");
+                break;
+            }
+        }
         sleep(Duration::from_millis(20));
     }
 
     drop(guard);
+    if let Some(listener) = webhook_listener {
+        listener.stop();
+    }
     let _ = xterm.kill();
     let _ = xterm.wait();
     let _ = fs::remove_file(&fifo_path);

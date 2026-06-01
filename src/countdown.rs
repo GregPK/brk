@@ -32,6 +32,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let mut fifo_path: Option<PathBuf> = None;
     let mut seconds: u32 = 0;
     let mut message_cmd: String = String::new();
+    let mut message_text: Option<String> = None;
     let mut escape_key: String = String::new();
 
     let mut i = 0;
@@ -44,6 +45,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             "--fifo" => fifo_path = Some(val.into()),
             "--seconds" => seconds = val.parse()?,
             "--message-cmd" => message_cmd = val.clone(),
+            "--message-text" => message_text = Some(val.clone()),
             "--escape-key" => escape_key = val.clone(),
             other => return Err(format!("unknown countdown flag: {other}").into()),
         }
@@ -61,7 +63,12 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         )
     };
 
-    let mut message = if message_cmd.trim().is_empty() {
+    // Webhook mode passes the message directly via --message-text; that wins
+    // over --message-cmd (and SPACE refresh is a no-op since there's no
+    // command to re-run).
+    let mut message = if let Some(t) = &message_text {
+        t.clone()
+    } else if message_cmd.trim().is_empty() {
         String::new()
     } else {
         capture_message(&message_cmd)
@@ -122,7 +129,10 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             if got_flash {
                 flash_until = Some(Instant::now() + FLASH_DURATION);
             }
-            if got_refresh && !message_cmd.trim().is_empty() {
+            // SPACE refresh re-runs --message-cmd; it's a no-op when the
+            // message is static (webhook mode), since there's no command to
+            // re-run.
+            if got_refresh && message_text.is_none() && !message_cmd.trim().is_empty() {
                 message = capture_message(&message_cmd);
                 // Diagonal wave: kx=0.5 gives more visible bands across the
                 // message width, ky=0.1 adds a slight diagonal tilt, kt=0.6

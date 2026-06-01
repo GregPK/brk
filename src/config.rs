@@ -25,6 +25,21 @@ pub struct Config {
     pub blackout: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blackout_cmd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webhook_port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webhooks: Option<Vec<Webhook>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webhook_cmd: Option<String>,
+}
+
+/// One configured webhook entry: a payload that ends the break and the message
+/// shown during that break.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Webhook {
+    pub payload: String,
+    pub message: String,
 }
 
 impl Config {
@@ -50,6 +65,15 @@ impl Config {
         }
         if other.blackout_cmd.is_some() {
             self.blackout_cmd = other.blackout_cmd;
+        }
+        if other.webhook_port.is_some() {
+            self.webhook_port = other.webhook_port;
+        }
+        if other.webhooks.is_some() {
+            self.webhooks = other.webhooks;
+        }
+        if other.webhook_cmd.is_some() {
+            self.webhook_cmd = other.webhook_cmd;
         }
     }
 }
