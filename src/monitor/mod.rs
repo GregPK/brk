@@ -5,6 +5,7 @@ use std::error::Error;
 use std::thread::sleep;
 use std::time::Duration;
 
+use clap::Args;
 use x11rb::connection::Connection;
 use x11rb::protocol::screensaver::ConnectionExt as ScreensaverExt;
 
@@ -26,60 +27,106 @@ use break_run::{run_break, BreakContext};
 use keymap::{lookup_keycode, XK_SPACE};
 use state::ActivityCounter;
 
-pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
-    // Parse CLI args into a partial Config; --config-file / --save-config
-    // are handled separately because they control file I/O, not behavior.
-    let mut cli_cfg = Config::default();
-    let mut config_arg: Option<String> = None;
-    let mut save_arg: Option<String> = None;
-    let mut blackout_strs: Vec<String> = Vec::new();
-    let mut blackout_set = false;
+/// Command-line surface for `brk monitor`. The Vec fields are repeatable
+/// flags (e.g. `--webhook a:1 --webhook b:2`); empty Vec means "the user
+/// didn't override the file's list".
+#[derive(Args, Debug)]
+#[command(rename_all = "kebab-case")]
+pub struct MonitorCli {
+    /// Load options from a TOML config file. Accepts a path or a bare name
+    /// (resolved to $XDG_CONFIG_HOME/brk/<name>.toml).
+    #[arg(long, short = 'c')]
+    pub config_file: Option<String>,
 
-    let mut i = 0;
-    while i < args.len() {
-        let flag = args[i].as_str();
-        let val = args
-            .get(i + 1)
-            .ok_or_else(|| format!("flag {flag} needs a value"))?;
-        match flag {
-            "--config-file" | "-c" => config_arg = Some(val.clone()),
-            "--save-config" => save_arg = Some(val.clone()),
-            "--idle-reset-secs" => cli_cfg.idle_reset_secs = Some(val.parse()?),
-            "--activity-secs" => cli_cfg.activity_secs = Some(val.parse()?),
-            "--break-secs" => cli_cfg.break_secs = Some(val.parse()?),
-            "--message-cmd" => cli_cfg.message_cmd = Some(val.clone()),
-            "--escape-key" => cli_cfg.escape_key = Some(val.clone()),
-            "--blackout" => {
-                // Accept "HH:MM-HH:MM,HH:MM-HH:MM" within one flag, and accumulate
-                // across repeated --blackout occurrences.
-                for part in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                    blackout_strs.push(part.to_string());
-                }
-                blackout_set = true;
-            }
-            "--blackout-cmd" => cli_cfg.blackout_cmd = Some(val.clone()),
-            "--webhook" => {
-                let (p, m) = val
-                    .split_once(':')
-                    .ok_or_else(|| format!("--webhook needs 'payload:message', got: {val}"))?;
-                let p = p.trim();
-                if p.is_empty() {
-                    return Err("--webhook: empty payload".into());
-                }
-                cli_cfg.webhooks.get_or_insert_with(Vec::new).push(Webhook {
-                    payload: p.to_string(),
-                    message: m.trim().to_string(),
-                });
-            }
-            "--webhook-port" => cli_cfg.webhook_port = Some(val.parse()?),
-            "--webhook-cmd" => cli_cfg.webhook_cmd = Some(val.clone()),
-            other => return Err(format!("unknown monitor flag: {other}").into()),
+    /// Write CLI-supplied options to a new TOML file and exit. Refuses to
+    /// overwrite an existing file. Same shorthand rules as --config-file.
+    #[arg(long)]
+    pub save_config: Option<String>,
+
+    /// Inactivity (seconds) that resets the activity counter. Defaults to --break-secs.
+    #[arg(long)]
+    pub idle_reset_secs: Option<u32>,
+
+    /// Continuous activity (seconds) before a break triggers. Default 1800.
+    #[arg(long)]
+    pub activity_secs: Option<u32>,
+
+    /// Break duration in seconds. Default 300.
+    #[arg(long)]
+    pub break_secs: Option<u32>,
+
+    /// Shell command whose first stdout line is shown during the break.
+    #[arg(long)]
+    pub message_cmd: Option<String>,
+
+    /// Key that ends a break early (e.g. F9). Pass "none" to disable.
+    #[arg(long)]
+    pub escape_key: Option<String>,
+
+    /// HH:MM-HH:MM windows where breaks are suppressed. Repeatable; comma-separated
+    /// values within one flag are also accepted.
+    #[arg(long, value_delimiter = ',')]
+    pub blackout: Vec<String>,
+
+    /// Shell command run at each break decision; non-zero exit suppresses the break.
+    #[arg(long)]
+    pub blackout_cmd: Option<String>,
+
+    /// Webhook entry as 'payload:message'. Repeatable; CLI replaces file's list.
+    #[arg(long = "webhook", value_parser = parse_webhook_arg)]
+    pub webhooks: Vec<Webhook>,
+
+    /// Shell command emitting webhooks (one 'payload: message' per line on stdout).
+    #[arg(long)]
+    pub webhook_cmd: Option<String>,
+
+    /// localhost port for the webhook HTTP listener. Default 8765.
+    #[arg(long)]
+    pub webhook_port: Option<u16>,
+}
+
+fn parse_webhook_arg(s: &str) -> Result<Webhook, String> {
+    let (p, m) = s
+        .split_once(':')
+        .ok_or_else(|| format!("--webhook needs 'payload:message', got: {s}"))?;
+    let p = p.trim();
+    if p.is_empty() {
+        return Err("--webhook: empty payload".into());
+    }
+    Ok(Webhook {
+        payload: p.to_string(),
+        message: m.trim().to_string(),
+    })
+}
+
+impl MonitorCli {
+    /// Splits CLI args into a partial Config (for merge/save) plus the two
+    /// file-handling flags (`--config-file`, `--save-config`).
+    fn into_partial(self) -> (Config, Option<String>, Option<String>) {
+        let mut cfg = Config {
+            idle_reset_secs: self.idle_reset_secs,
+            activity_secs: self.activity_secs,
+            break_secs: self.break_secs,
+            message_cmd: self.message_cmd,
+            escape_key: self.escape_key,
+            blackout: None,
+            blackout_cmd: self.blackout_cmd,
+            webhook_port: self.webhook_port,
+            webhooks: None,
+            webhook_cmd: self.webhook_cmd,
+        };
+        if !self.blackout.is_empty() {
+            cfg.blackout = Some(self.blackout);
         }
-        i += 2;
+        if !self.webhooks.is_empty() {
+            cfg.webhooks = Some(self.webhooks);
+        }
+        (cfg, self.config_file, self.save_config)
     }
-    if blackout_set {
-        cli_cfg.blackout = Some(blackout_strs);
-    }
+}
+
+pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
+    let (cli_cfg, config_arg, save_arg) = args.into_partial();
 
     // --save-config writes only what was set on the CLI, refusing to overwrite.
     if let Some(target) = save_arg {

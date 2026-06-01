@@ -10,6 +10,7 @@ ratatui = "0.30"
 tachyonfx = "0.25"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+clap = { version = "4", features = ["derive"] }
 
 [profile.release]
 lto = true

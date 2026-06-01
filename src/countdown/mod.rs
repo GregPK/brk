@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use clap::Args;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::cursor::{Hide, Show};
 use ratatui::crossterm::execute;
@@ -28,37 +29,45 @@ use tachyonfx::{fx, EffectManager};
 
 use crate::ipc::MonitorEvent;
 
+/// Command-line surface for `brk countdown`. Spawned by monitor inside
+/// xterm; not a user-facing subcommand in practice.
+#[derive(Args, Debug)]
+#[command(rename_all = "kebab-case")]
+pub struct CountdownCli {
+    /// FIFO path the monitor writes signal bytes to.
+    #[arg(long)]
+    pub fifo: PathBuf,
+
+    /// Countdown duration in seconds.
+    #[arg(long)]
+    pub seconds: u32,
+
+    /// Shell command whose first stdout line is shown during the break.
+    /// Re-run when SPACE is pressed.
+    #[arg(long)]
+    pub message_cmd: Option<String>,
+
+    /// Static message text (webhook mode). Wins over --message-cmd.
+    #[arg(long)]
+    pub message_text: Option<String>,
+
+    /// Name of the key that ends the break (purely for the flash text).
+    #[arg(long)]
+    pub escape_key: Option<String>,
+}
+
 mod glyphs;
 mod layout;
 
 const FLASH_DURATION: Duration = Duration::from_millis(1500);
 const REFRESH_EFFECT_MS: u32 = 1200;
 
-pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
-    let mut fifo_path: Option<PathBuf> = None;
-    let mut seconds: u32 = 0;
-    let mut message_cmd: String = String::new();
-    let mut message_text: Option<String> = None;
-    let mut escape_key: String = String::new();
-
-    let mut i = 0;
-    while i < args.len() {
-        let flag = args[i].as_str();
-        let val = args
-            .get(i + 1)
-            .ok_or_else(|| format!("flag {flag} needs a value"))?;
-        match flag {
-            "--fifo" => fifo_path = Some(val.into()),
-            "--seconds" => seconds = val.parse()?,
-            "--message-cmd" => message_cmd = val.clone(),
-            "--message-text" => message_text = Some(val.clone()),
-            "--escape-key" => escape_key = val.clone(),
-            other => return Err(format!("unknown countdown flag: {other}").into()),
-        }
-        i += 2;
-    }
-
-    let fifo_path = fifo_path.ok_or("--fifo is required")?;
+pub fn run(args: CountdownCli) -> Result<(), Box<dyn Error>> {
+    let fifo_path = args.fifo;
+    let seconds = args.seconds;
+    let message_cmd = args.message_cmd.unwrap_or_default();
+    let message_text = args.message_text;
+    let escape_key = args.escape_key.unwrap_or_default();
 
     let flash_text = if escape_key.trim().is_empty() {
         "Input blocked — wait for the timer to finish.".to_string()
