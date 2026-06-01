@@ -244,17 +244,17 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 "brk: activity threshold reached, starting {}s break",
                 settings.break_secs
             );
-            run_break(
-                &conn,
+            run_break(BreakContext {
+                conn: &conn,
                 root,
-                settings.break_secs,
-                &settings.message_cmd,
+                duration: Duration::from_secs(u64::from(settings.break_secs)),
+                message_cmd: &settings.message_cmd,
                 space_keycode,
                 escape_keycode,
-                escape_hint.as_deref(),
-                selected.as_ref(),
-                settings.webhook.port,
-            )?;
+                escape_hint: escape_hint.as_deref(),
+                webhook: selected.as_ref(),
+                webhook_port: settings.webhook.port,
+            })?;
             active_secs = 0;
             announced_idle = false;
         }
@@ -345,17 +345,21 @@ fn lookup_keycode(conn: &RustConnection, keysym: u32) -> Result<Option<u8>, Box<
     Ok(None)
 }
 
-fn run_break(
-    conn: &RustConnection,
-    root: u32,
-    seconds: u32,
-    message_cmd: &str,
-    space_keycode: Option<u8>,
-    escape_keycode: Option<u8>,
-    escape_hint: Option<&str>,
-    webhook: Option<&Webhook>,
-    webhook_port: u16,
-) -> Result<(), Box<dyn Error>> {
+/// Everything one break needs from the outer monitor loop. Carries the
+/// per-break-selected webhook (if any); the rest comes from settings.
+pub(crate) struct BreakContext<'a> {
+    pub conn: &'a RustConnection,
+    pub root: u32,
+    pub duration: Duration,
+    pub message_cmd: &'a str,
+    pub space_keycode: Option<u8>,
+    pub escape_keycode: Option<u8>,
+    pub escape_hint: Option<&'a str>,
+    pub webhook: Option<&'a Webhook>,
+    pub webhook_port: u16,
+}
+
+fn run_break(ctx: BreakContext<'_>) -> Result<(), Box<dyn Error>> {
     let pid = std::process::id();
     let fifo_path: PathBuf = format!("/tmp/brk-flash-{pid}").into();
 
@@ -384,20 +388,20 @@ fn run_break(
     .arg("--fifo")
     .arg(&fifo_path)
     .arg("--seconds")
-    .arg(seconds.to_string());
+    .arg(ctx.duration.as_secs().to_string());
     // Webhook mode supplies a static message; otherwise the existing
     // --message-cmd path runs in the countdown subprocess.
-    if let Some(w) = webhook {
+    if let Some(w) = ctx.webhook {
         cmd.arg("--message-text").arg(&w.message);
-        if !message_cmd.trim().is_empty() {
+        if !ctx.message_cmd.trim().is_empty() {
             eprintln!(
                 "brk: --message-cmd is set but webhook mode is active for this break; using webhook message instead"
             );
         }
-    } else if !message_cmd.trim().is_empty() {
-        cmd.arg("--message-cmd").arg(message_cmd);
+    } else if !ctx.message_cmd.trim().is_empty() {
+        cmd.arg("--message-cmd").arg(ctx.message_cmd);
     }
-    if let Some(hint) = escape_hint {
+    if let Some(hint) = ctx.escape_hint {
         cmd.arg("--escape-key").arg(hint);
     }
     let mut xterm = cmd
@@ -410,22 +414,23 @@ fn run_break(
     // Give xterm a moment to map + start the countdown process (which opens the FIFO for read).
     sleep(Duration::from_millis(250));
 
-    let guard = grab::grab_all(conn, root)?;
+    let guard = grab::grab_all(ctx.conn, ctx.root)?;
 
     // Spin up the webhook HTTP listener if a webhook was selected. Bind
     // failure is logged and the break falls back to timer-only.
-    let (webhook_listener, webhook_rx) = if let Some(w) = webhook {
-        match webhook::start_listener(webhook_port, w.payload.clone()) {
+    let (webhook_listener, webhook_rx) = if let Some(w) = ctx.webhook {
+        match webhook::start_listener(ctx.webhook_port, w.payload.clone()) {
             Ok((listener, rx)) => {
                 eprintln!(
                     "brk: listening for webhook '{}' on http://127.0.0.1:{}/",
-                    w.payload, webhook_port
+                    w.payload, ctx.webhook_port
                 );
                 (Some(listener), Some(rx))
             }
             Err(e) => {
                 eprintln!(
-                    "brk: failed to start webhook listener on {webhook_port}: {e}; using timer only"
+                    "brk: failed to start webhook listener on {}: {e}; using timer only",
+                    ctx.webhook_port
                 );
                 (None, None)
             }
@@ -434,24 +439,24 @@ fn run_break(
         (None, None)
     };
 
-    let deadline = Instant::now() + Duration::from_secs(u64::from(seconds));
+    let deadline = Instant::now() + ctx.duration;
     let mut fifo_writer: Option<fs::File> = open_fifo_write(&fifo_path);
     let mut last_flash = Instant::now() - Duration::from_secs(1);
     let mut last_refresh = Instant::now() - Duration::from_secs(1);
 
     let mut escaped = false;
     while Instant::now() < deadline {
-        while let Some(ev) = conn.poll_for_event()? {
+        while let Some(ev) = ctx.conn.poll_for_event()? {
             // Fallback/escape key ends the break immediately.
             if let Event::KeyPress(kp) = &ev {
-                if escape_keycode.is_some() && Some(kp.detail) == escape_keycode {
+                if ctx.escape_keycode.is_some() && Some(kp.detail) == ctx.escape_keycode {
                     eprintln!("brk: escape key pressed, ending break early");
                     escaped = true;
                     break;
                 }
             }
 
-            let signal = classify_event(&ev, space_keycode);
+            let signal = classify_event(&ev, ctx.space_keycode);
             let Some(signal) = signal else { continue };
 
             let (last, byte, min_gap) = match signal {
