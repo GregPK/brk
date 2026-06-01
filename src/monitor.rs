@@ -20,12 +20,13 @@ const XK_SPACE: u32 = 0x20;
 
 use crate::config::{self, Config, Webhook};
 use crate::grab;
+use crate::settings::Settings;
 use crate::webhook;
 
 /// Maps a human key name (e.g. "F9", "Escape") to its X11 keysym.
 /// Covers function keys and a handful of common non-printing keys —
 /// enough for a fallback/escape key. Returns None for unknown names.
-fn keysym_for_key_name(name: &str) -> Option<u32> {
+pub fn keysym_for_key_name(name: &str) -> Option<u32> {
     let upper = name.trim().to_ascii_uppercase();
     if let Some(num) = upper.strip_prefix('F') {
         if let Ok(n) = num.parse::<u32>() {
@@ -131,43 +132,10 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         }
     };
 
-    // CLI overrides file values.
+    // CLI overrides file values, then resolve to concrete values.
     let mut cfg = file_cfg;
     cfg.merge(cli_cfg);
-
-    // Resolve to concrete values, applying hardcoded defaults to anything
-    // that's still None. idle-reset still inherits break length when unset.
-    let break_secs = cfg.break_secs.unwrap_or(300);
-    let activity_secs = cfg.activity_secs.unwrap_or(1800);
-    let idle_reset_secs = cfg.idle_reset_secs.unwrap_or(break_secs);
-    let message_cmd = cfg.message_cmd.unwrap_or_default();
-    let escape_key = cfg.escape_key.unwrap_or_else(|| "F9".to_string());
-    let blackout_cmd = cfg.blackout_cmd.unwrap_or_default();
-    let webhooks_static: Vec<Webhook> = cfg.webhooks.unwrap_or_default();
-    let webhook_port: u16 = cfg.webhook_port.unwrap_or(8765);
-    let webhook_cmd: String = cfg.webhook_cmd.unwrap_or_default();
-
-    // Each blackout string is a single HH:MM-HH:MM window (TOML array entries
-    // are pre-split; the CLI parser already comma-split into individual strings).
-    let blackout: Vec<(u32, u32)> = cfg
-        .blackout
-        .unwrap_or_default()
-        .iter()
-        .map(|s| parse_blackout(s))
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .flatten()
-        .collect();
-
-    // An empty value or "none" disables the escape key entirely.
-    let escape_disabled = escape_key.trim().is_empty() || escape_key.eq_ignore_ascii_case("none");
-    let escape_keysym = if escape_disabled {
-        None
-    } else {
-        Some(keysym_for_key_name(&escape_key).ok_or_else(|| {
-            format!("unknown --escape-key '{escape_key}' (try F1-F12, Escape, Pause, …)")
-        })?)
-    };
+    let settings = Settings::from_config(cfg)?;
 
     let (conn, screen_num) = x11rb::connect(None)?;
     let root = conn.setup().roots[screen_num].root;
@@ -176,32 +144,40 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let _ = conn.screensaver_query_version(1, 0)?.reply()?;
 
     let space_keycode = lookup_keycode(&conn, XK_SPACE)?;
-    let escape_keycode = match escape_keysym {
+    let escape_keycode = match settings.escape.keysym {
         Some(sym) => lookup_keycode(&conn, sym)?,
         None => None,
     };
 
-    if !blackout.is_empty() {
-        let windows: Vec<String> = blackout
+    if !settings.blackout.windows.is_empty() {
+        let windows: Vec<String> = settings
+            .blackout
+            .windows
             .iter()
             .map(|(s, e)| format!("{:02}:{:02}-{:02}:{:02}", s / 60, s % 60, e / 60, e % 60))
             .collect();
         eprintln!("brk monitor: blackout windows: {}", windows.join(", "));
     }
 
-    let escape_label = if escape_disabled {
+    let escape_label = if !settings.escape.is_enabled() {
         "disabled".to_string()
     } else if escape_keycode.is_some() {
-        escape_key.clone()
+        settings.escape.key_name.clone()
     } else {
-        format!("{escape_key} (not on this keymap — disabled)")
+        format!(
+            "{} (not on this keymap — disabled)",
+            settings.escape.key_name
+        )
     };
     eprintln!(
-        "brk monitor: idle-reset={idle_reset_secs}s activity={activity_secs}s break={break_secs}s escape-key={escape_label}"
+        "brk monitor: idle-reset={}s activity={}s break={}s escape-key={escape_label}",
+        settings.idle_reset_secs, settings.activity_secs, settings.break_secs
     );
 
     // Only advertise the escape key in the UI if it actually resolved.
-    let escape_hint = escape_keycode.as_ref().map(|_| escape_key.clone());
+    let escape_hint = escape_keycode
+        .as_ref()
+        .map(|_| settings.escape.key_name.clone());
 
     let mut active_secs: u32 = 0;
     let mut announced_idle = false;
@@ -210,7 +186,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         let info = conn.screensaver_query_info(root)?.reply()?;
         let idle_ms = info.ms_since_user_input;
 
-        if idle_ms >= u32::from(idle_reset_secs).saturating_mul(1000) {
+        if idle_ms >= u32::from(settings.idle_reset_secs).saturating_mul(1000) {
             if active_secs != 0 && !announced_idle {
                 eprintln!("brk: idle threshold reached, activity counter reset");
                 announced_idle = true;
@@ -221,9 +197,10 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             announced_idle = false;
         }
 
-        if active_secs >= activity_secs {
-            let by_window = in_blackout(&blackout, current_local_minutes());
-            let by_cmd = !by_window && cmd_says_blackout(&blackout_cmd);
+        if active_secs >= settings.activity_secs {
+            let by_window =
+                in_blackout(&settings.blackout.windows, current_local_minutes());
+            let by_cmd = !by_window && cmd_says_blackout(&settings.blackout.cmd);
             if by_window || by_cmd {
                 let reason = if by_window {
                     "time window"
@@ -238,24 +215,24 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             // Resolve the webhook candidates for THIS break: dynamic cmd
             // first (replaces static), else static config. Random selection
             // picks one entry; if the list is empty, no webhook for this break.
-            let candidates: Vec<Webhook> = if !webhook_cmd.trim().is_empty() {
-                match webhook::run_cmd(&webhook_cmd) {
+            let candidates: Vec<Webhook> = if !settings.webhook.cmd.trim().is_empty() {
+                match webhook::run_cmd(&settings.webhook.cmd) {
                     Ok(list) if !list.is_empty() => list,
                     Ok(_) => {
                         eprintln!(
                             "brk: --webhook-cmd returned no usable webhooks; falling back to static list"
                         );
-                        webhooks_static.clone()
+                        settings.webhook.entries.clone()
                     }
                     Err(e) => {
                         eprintln!(
                             "brk: --webhook-cmd failed: {e}; falling back to static list"
                         );
-                        webhooks_static.clone()
+                        settings.webhook.entries.clone()
                     }
                 }
             } else {
-                webhooks_static.clone()
+                settings.webhook.entries.clone()
             };
             let selected = if candidates.is_empty() {
                 None
@@ -263,17 +240,20 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 Some(candidates[webhook::pick_index(candidates.len())].clone())
             };
 
-            eprintln!("brk: activity threshold reached, starting {break_secs}s break");
+            eprintln!(
+                "brk: activity threshold reached, starting {}s break",
+                settings.break_secs
+            );
             run_break(
                 &conn,
                 root,
-                break_secs,
-                &message_cmd,
+                settings.break_secs,
+                &settings.message_cmd,
                 space_keycode,
                 escape_keycode,
                 escape_hint.as_deref(),
                 selected.as_ref(),
-                webhook_port,
+                settings.webhook.port,
             )?;
             active_secs = 0;
             announced_idle = false;
@@ -283,7 +263,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
 
 /// Parses a comma-separated list of `HH:MM-HH:MM` windows into
 /// (start, end) pairs expressed as minutes since local midnight.
-fn parse_blackout(spec: &str) -> Result<Vec<(u32, u32)>, Box<dyn Error>> {
+pub fn parse_blackout(spec: &str) -> Result<Vec<(u32, u32)>, Box<dyn Error>> {
     let mut out = Vec::new();
     for part in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let (start, end) = part

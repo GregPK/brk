@@ -3,6 +3,7 @@ mod config;
 mod countdown;
 mod grab;
 mod monitor;
+mod settings;
 mod webhook;
 
 use std::process::ExitCode;
