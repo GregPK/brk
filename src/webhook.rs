@@ -350,6 +350,40 @@ mod tests {
         );
     }
 
+    // ---- run_cmd end-to-end (shells out via cmd::output) --------------
+
+    #[test]
+    fn run_cmd_parses_multiline_stdout() {
+        let webhooks = run_cmd(
+            "printf 'drink:Drink water\\nstand:Stand up\\n'",
+        )
+        .unwrap();
+        assert_eq!(webhooks.len(), 2);
+        assert_eq!(webhooks[0].payload, "drink");
+        assert_eq!(webhooks[0].message, "Drink water");
+        assert_eq!(webhooks[1].payload, "stand");
+        assert_eq!(webhooks[1].message, "Stand up");
+    }
+
+    #[test]
+    fn run_cmd_empty_stdout_returns_empty_vec() {
+        let webhooks = run_cmd("true").unwrap();
+        assert!(webhooks.is_empty());
+    }
+
+    #[test]
+    fn run_cmd_nonzero_exit_is_error() {
+        assert!(run_cmd("echo p:m; exit 1").is_err());
+    }
+
+    #[test]
+    fn run_cmd_skips_malformed_lines_but_keeps_good_ones() {
+        let webhooks = run_cmd("printf 'good:line\\nbad-no-colon\\nalso:good\\n'").unwrap();
+        assert_eq!(webhooks.len(), 2);
+        assert_eq!(webhooks[0].payload, "good");
+        assert_eq!(webhooks[1].payload, "also");
+    }
+
     #[test]
     fn pick_index_in_range() {
         for n in 1..10 {
