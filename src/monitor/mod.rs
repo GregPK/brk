@@ -15,6 +15,7 @@ use crate::webhook;
 pub mod blackout;
 pub mod break_run;
 pub mod keymap;
+pub mod state;
 
 // Re-exports so `crate::monitor::parse_blackout` etc. keep working for
 // callers that don't care which submodule the helper lives in.
@@ -23,6 +24,7 @@ pub use keymap::keysym_for_key_name;
 
 use break_run::{run_break, BreakContext};
 use keymap::{lookup_keycode, XK_SPACE};
+use state::ActivityCounter;
 
 pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     // Parse CLI args into a partial Config; --config-file / --save-config
@@ -151,25 +153,16 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         .as_ref()
         .map(|_| settings.escape.key_name.clone());
 
-    let mut active_secs: u32 = 0;
-    let mut announced_idle = false;
+    let mut counter = ActivityCounter::new();
     loop {
         sleep(Duration::from_secs(1));
         let info = conn.screensaver_query_info(root)?.reply()?;
-        let idle_ms = info.ms_since_user_input;
-
-        if idle_ms >= u32::from(settings.idle_reset_secs).saturating_mul(1000) {
-            if active_secs != 0 && !announced_idle {
-                eprintln!("brk: idle threshold reached, activity counter reset");
-                announced_idle = true;
-            }
-            active_secs = 0;
-        } else {
-            active_secs += 1;
-            announced_idle = false;
+        let tick = counter.tick(info.ms_since_user_input, settings.idle_reset_secs);
+        if tick.log_idle_reset {
+            eprintln!("brk: idle threshold reached, activity counter reset");
         }
 
-        if active_secs >= settings.activity_secs {
+        if counter.should_break(settings.activity_secs) {
             let by_window =
                 blackout::in_blackout(&settings.blackout.windows, blackout::current_local_minutes());
             let by_cmd = !by_window && blackout::cmd_says_blackout(&settings.blackout.cmd);
@@ -180,8 +173,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                     "--blackout-cmd returned non-zero"
                 };
                 eprintln!("brk: activity threshold reached, but in blackout ({reason}); skipping break");
-                active_secs = 0;
-                announced_idle = false;
+                counter.reset();
                 continue;
             }
             // Resolve the webhook candidates for THIS break: dynamic cmd
@@ -225,8 +217,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 webhook: selected.as_ref(),
                 webhook_port: settings.webhook.port,
             })?;
-            active_secs = 0;
-            announced_idle = false;
+            counter.reset();
         }
     }
 }
