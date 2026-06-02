@@ -43,6 +43,13 @@ pub struct MonitorCli {
     #[arg(long)]
     pub save_config: Option<String>,
 
+    /// Write the EFFECTIVE config (loaded file merged with CLI overrides)
+    /// to a new TOML file and exit. Use this to snapshot the settings
+    /// you're currently running with. Refuses to overwrite an existing
+    /// file. Mutually exclusive with --save-config.
+    #[arg(long, conflicts_with = "save_config")]
+    pub save_config_snapshot: Option<String>,
+
     /// Inactivity (seconds) that resets the activity counter. Defaults to --break-secs.
     #[arg(long)]
     pub idle_reset_secs: Option<u32>,
@@ -99,10 +106,17 @@ fn parse_webhook_arg(s: &str) -> Result<Webhook, String> {
     })
 }
 
+/// What [`MonitorCli::into_partial`] hands back: the partial config plus
+/// the three file-handling flags, separated so `run` can dispatch.
+struct CliParts {
+    cfg: Config,
+    config_file: Option<String>,
+    save_config: Option<String>,
+    save_snapshot: Option<String>,
+}
+
 impl MonitorCli {
-    /// Splits CLI args into a partial Config (for merge/save) plus the two
-    /// file-handling flags (`--config-file`, `--save-config`).
-    fn into_partial(self) -> (Config, Option<String>, Option<String>) {
+    fn into_partial(self) -> CliParts {
         let mut cfg = Config {
             idle_reset_secs: self.idle_reset_secs,
             activity_secs: self.activity_secs,
@@ -121,24 +135,30 @@ impl MonitorCli {
         if !self.webhooks.is_empty() {
             cfg.webhooks = Some(self.webhooks);
         }
-        (cfg, self.config_file, self.save_config)
+        CliParts {
+            cfg,
+            config_file: self.config_file,
+            save_config: self.save_config,
+            save_snapshot: self.save_config_snapshot,
+        }
     }
 }
 
 pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
-    let (cli_cfg, config_arg, save_arg) = args.into_partial();
+    let parts = args.into_partial();
 
     // --save-config writes only what was set on the CLI, refusing to overwrite.
-    if let Some(target) = save_arg {
+    // Doesn't load the file (it's a CLI-only snapshot).
+    if let Some(target) = parts.save_config {
         let path = config::resolve_config_path(&target);
-        config::save_config(&path, &cli_cfg)?;
+        config::save_config(&path, &parts.cfg)?;
         eprintln!("brk: saved config to {}", path.display());
         return Ok(());
     }
 
     // Load config file: explicit -c is required; the default path is silently
     // skipped if absent. Either way, validate the file early.
-    let file_cfg = if let Some(arg) = config_arg.as_deref() {
+    let file_cfg = if let Some(arg) = parts.config_file.as_deref() {
         let path = config::resolve_config_path(arg);
         let cfg = config::load_config(&path)?;
         eprintln!("brk: loaded config from {}", path.display());
@@ -154,9 +174,20 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
         }
     };
 
-    // CLI overrides file values, then resolve to concrete values.
+    // CLI overrides file values.
     let mut cfg = file_cfg;
-    cfg.merge(cli_cfg);
+    cfg.merge(parts.cfg);
+
+    // --save-config-snapshot writes the merged effective config (file + CLI)
+    // and exits. Refuses to overwrite, same as --save-config.
+    if let Some(target) = parts.save_snapshot {
+        let path = config::resolve_config_path(&target);
+        config::save_config(&path, &cfg)?;
+        eprintln!("brk: saved snapshot to {}", path.display());
+        return Ok(());
+    }
+
+    // Resolve to concrete values for the runtime.
     let settings = Settings::from_config(cfg)?;
 
     let (conn, screen_num) = x11rb::connect(None)?;

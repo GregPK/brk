@@ -43,6 +43,7 @@ brk monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
 | `--webhook-port N`  | 8765    | localhost port for the webhook HTTP listener |
 | `-c`, `--config-file` | `$XDG_CONFIG_HOME/brk/config.toml` if present | load options from a TOML file (CLI overrides values from it) |
 | `--save-config NAME` | — | write CLI-supplied options to a new TOML file and exit; refuses to overwrite |
+| `--save-config-snapshot NAME` | — | write the *effective* config (loaded file + CLI overrides) and exit; refuses to overwrite |
 
 The `countdown` subcommand is what `brk` re-executes inside `xterm`; you
 don't normally invoke it by hand.
@@ -228,6 +229,18 @@ brk monitor \
 That writes `~/.config/brk/long-break.toml`. Defaults are *not* baked in —
 only the values you explicitly passed are saved, so when the project's
 defaults evolve you'll pick the new ones up automatically.
+
+If you want to *snapshot* the settings you're currently running with —
+loaded file merged with CLI overrides — use `--save-config-snapshot`:
+
+```
+brk monitor -c long-break --break-secs 900 --save-config-snapshot longer
+```
+
+That writes a file containing everything from `long-break.toml` *plus* the
+`break-secs = 900` override. Useful when you've been iterating with `-c
+existing --some-flag …` and want to commit the result to a new file.
+`--save-config` and `--save-config-snapshot` are mutually exclusive.
 
 ### File format
 
