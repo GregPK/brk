@@ -1,16 +1,19 @@
-//! Wayland backend (skeleton).
+//! Wayland backend.
 //!
-//! Not yet functional: [`idle_ms`](WaylandBackend::idle_ms) and
-//! [`run_break`](WaylandBackend::run_break) return errors. This module exists
-//! so the [`Backend`](super::Backend) seam has a second, selectable
-//! implementation to grow into. Selection is gated (see [`super::select`]) so
-//! X11 — which works under XWayland too — stays the default until this can
-//! actually present a break.
+//! Connection + capability check are implemented: [`WaylandBackend::new`]
+//! opens the Wayland display, runs the registry roundtrip, and verifies the
+//! compositor advertises every global brk needs (failing with a precise
+//! message otherwise). [`idle_ms`](WaylandBackend::idle_ms) and
+//! [`run_break`](WaylandBackend::run_break) are still stubs — the live
+//! connection handles are held on the struct for those steps to consume.
+//!
+//! Selection is gated (see [`super::select`]) so X11 — which works under
+//! XWayland too — stays the default until this can actually present a break.
 //!
 //! Intended implementation, niri first (Wayland has no portable input grab,
 //! so the overlay/block tier is per-compositor; see README "Known limitations"):
-//!   * idle    — `ext-idle-notify-v1` (event-driven idled/resumed), via
-//!     `wayland-client` + `wayland-protocols`; replaces XScreenSaver polling.
+//!   * idle    — `ext-idle-notify-v1` (event-driven idled/resumed); replaces
+//!     XScreenSaver polling.
 //!   * overlay — a `wlr-layer-shell` surface on the overlay layer covering
 //!     every output, rendering the existing [`crate::countdown::glyphs`] table
 //!     to a `softbuffer` pixel buffer.
@@ -18,7 +21,16 @@
 //!     cooperative tier; an optional evdev `EVIOCGRAB` (`--hard-grab`) for a
 //!     compositor-agnostic hard block.
 
+use std::collections::HashSet;
 use std::error::Error;
+
+use wayland_client::globals::{registry_queue_init, GlobalList, GlobalListContents};
+use wayland_client::protocol::{
+    wl_compositor::WlCompositor, wl_output::WlOutput, wl_registry, wl_seat::WlSeat, wl_shm::WlShm,
+};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
+use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 
 use crate::settings::Settings;
 
@@ -34,40 +46,124 @@ fn unimplemented(what: &str) -> Box<dyn Error> {
     .into()
 }
 
+/// Dispatch target for the event queue. Empty for now; the idle and overlay
+/// steps will grow it with the per-protocol state (idle notifications,
+/// layer surface, keyboard focus, …).
+#[derive(Default)]
+struct State;
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+    fn event(
+        _state: &mut Self,
+        _registry: &wl_registry::WlRegistry,
+        _event: wl_registry::Event,
+        _data: &GlobalListContents,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        // Globals are enumerated up-front by registry_queue_init; we don't
+        // (yet) track hotplugged seats/outputs after that initial roundtrip.
+    }
+}
+
+// The connection handles below `escape_label` are established by `new` and
+// consumed by the idle/overlay steps that follow; they read as dead until
+// then. `escape_label` is read now via the trait method.
+#[allow(dead_code)]
 pub struct WaylandBackend {
+    conn: Connection,
+    globals: GlobalList,
+    queue: EventQueue<State>,
+    qh: QueueHandle<State>,
+    state: State,
     /// Escape-key description for the startup log. The Wayland keyboard (and
     /// thus whether the key resolves on the active layout) isn't open yet, so
     /// for now this is just the configured name.
     escape_label: String,
-    // TODO: the wl_display connection, ext-idle-notify state, the layer-shell
-    // surface, and optional evdev grab handles will live here.
 }
 
 impl WaylandBackend {
     pub fn new(settings: &Settings) -> Result<Self, Box<dyn Error>> {
-        // TODO: connect to wl_display, bind ext-idle-notify + wlr-layer-shell
-        // globals, and fail here with a clear message if the compositor is
-        // missing either (e.g. GNOME has no layer-shell).
+        let conn = Connection::connect_to_env()
+            .map_err(|e| format!("cannot connect to the Wayland display: {e}"))?;
+
+        let (globals, queue) = registry_queue_init::<State>(&conn)
+            .map_err(|e| format!("Wayland registry initialization failed: {e}"))?;
+
+        require_globals(&globals)?;
+
+        let qh = queue.handle();
+
         let escape_label = if settings.escape.is_enabled() {
             settings.escape.key_name.clone()
         } else {
             "disabled".to_string()
         };
-        Ok(Self { escape_label })
+
+        Ok(Self {
+            conn,
+            globals,
+            queue,
+            qh,
+            state: State,
+            escape_label,
+        })
+    }
+}
+
+/// Confirm the compositor advertises every global brk relies on, naming the
+/// missing ones (with a hint for the usual culprit) when it doesn't.
+fn require_globals(globals: &GlobalList) -> Result<(), Box<dyn Error>> {
+    let present: HashSet<String> = globals
+        .contents()
+        .with_list(|list| list.iter().map(|g| g.interface.clone()).collect());
+
+    // (interface name, human label for the error). Interface names come from
+    // the generated proxies so they can't drift from what we actually bind.
+    let required: [(&str, &str); 6] = [
+        (WlCompositor::interface().name, "wl_compositor"),
+        (WlShm::interface().name, "wl_shm"),
+        (WlSeat::interface().name, "wl_seat"),
+        (WlOutput::interface().name, "wl_output"),
+        (
+            ExtIdleNotifierV1::interface().name,
+            "ext-idle-notify-v1 (idle detection)",
+        ),
+        (
+            ZwlrLayerShellV1::interface().name,
+            "wlr-layer-shell (break overlay; not available on GNOME)",
+        ),
+    ];
+
+    let missing: Vec<&str> = required
+        .iter()
+        .filter(|(iface, _)| !present.contains(*iface))
+        .map(|&(_, label)| label)
+        .collect();
+
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "this compositor is missing Wayland globals brk needs: {}",
+            missing.join(", ")
+        )
+        .into())
     }
 }
 
 impl Backend for WaylandBackend {
     fn idle_ms(&mut self) -> Result<u32, Box<dyn Error>> {
-        // TODO: ext-idle-notify-v1. Either translate idled/resumed events into
-        // a synthetic ms-since-input reading for ActivityCounter, or refactor
-        // the counter to consume idle events directly.
+        // TODO: bind ext_idle_notifier_v1 from self.globals, create a
+        // notification at the idle threshold, and translate idled/resumed
+        // events (pumped on self.queue) into a reading for ActivityCounter.
         Err(unimplemented("idle sensing"))
     }
 
     fn run_break(&mut self, _spec: &BreakSpec) -> Result<(), Box<dyn Error>> {
-        // TODO: present the layer-shell overlay, render the countdown, block
-        // input for the duration, and return on timer/escape/webhook.
+        // TODO: bind layer-shell + compositor + shm, present the overlay,
+        // render the countdown, block input for the duration, and return on
+        // timer/escape/webhook.
         Err(unimplemented("break overlay"))
     }
 
