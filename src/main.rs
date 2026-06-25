@@ -1,3 +1,4 @@
+mod backend;
 mod cmd;
 mod config;
 mod countdown;

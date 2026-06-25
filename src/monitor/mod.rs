@@ -6,9 +6,8 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use clap::Args;
-use x11rb::connection::Connection;
-use x11rb::protocol::screensaver::ConnectionExt as ScreensaverExt;
 
+use crate::backend::{self, BreakSpec};
 use crate::config::{self, Config, Webhook};
 use crate::settings::Settings;
 use crate::webhook;
@@ -23,8 +22,6 @@ pub mod state;
 pub use blackout::parse_blackout;
 pub use keymap::keysym_for_key_name;
 
-use break_run::{run_break, BreakContext};
-use keymap::{lookup_keycode, XK_SPACE};
 use state::ActivityCounter;
 
 /// Command-line surface for `brk monitor`. The Vec fields are repeatable
@@ -190,17 +187,7 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
     // Resolve to concrete values for the runtime.
     let settings = Settings::from_config(cfg)?;
 
-    let (conn, screen_num) = x11rb::connect(None)?;
-    let root = conn.setup().roots[screen_num].root;
-
-    // Confirm XScreenSaver extension is present.
-    let _ = conn.screensaver_query_version(1, 0)?.reply()?;
-
-    let space_keycode = lookup_keycode(&conn, XK_SPACE)?;
-    let escape_keycode = match settings.escape.keysym {
-        Some(sym) => lookup_keycode(&conn, sym)?,
-        None => None,
-    };
+    let mut backend = backend::select(&settings)?;
 
     if !settings.blackout.windows.is_empty() {
         let windows: Vec<String> = settings
@@ -212,30 +199,19 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
         eprintln!("brk monitor: blackout windows: {}", windows.join(", "));
     }
 
-    let escape_label = if !settings.escape.is_enabled() {
-        "disabled".to_string()
-    } else if escape_keycode.is_some() {
-        settings.escape.key_name.clone()
-    } else {
-        format!(
-            "{} (not on this keymap — disabled)",
-            settings.escape.key_name
-        )
-    };
     eprintln!(
-        "brk monitor: idle-reset={}s activity={}s break={}s escape-key={escape_label}",
-        settings.idle_reset_secs, settings.activity_secs, settings.break_secs
+        "brk monitor: idle-reset={}s activity={}s break={}s escape-key={}",
+        settings.idle_reset_secs,
+        settings.activity_secs,
+        settings.break_secs,
+        backend.escape_label()
     );
-
-    let escape_hint = escape_keycode
-        .as_ref()
-        .map(|_| settings.escape.key_name.clone());
 
     let mut counter = ActivityCounter::new();
     loop {
         sleep(Duration::from_secs(1));
-        let info = conn.screensaver_query_info(root)?.reply()?;
-        let tick = counter.tick(info.ms_since_user_input, settings.idle_reset_secs);
+        let idle_ms = backend.idle_ms()?;
+        let tick = counter.tick(idle_ms, settings.idle_reset_secs);
         if tick.log_idle_reset {
             eprintln!("brk: idle threshold reached, activity counter reset");
         }
@@ -284,14 +260,9 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
                 "brk: activity threshold reached, starting {}s break",
                 settings.break_secs
             );
-            run_break(BreakContext {
-                conn: &conn,
-                root,
+            backend.run_break(&BreakSpec {
                 duration: Duration::from_secs(u64::from(settings.break_secs)),
                 message_cmd: &settings.message_cmd,
-                space_keycode,
-                escape_keycode,
-                escape_hint: escape_hint.as_deref(),
                 webhook: selected.as_ref(),
                 webhook_port: settings.webhook.port,
             })?;
