@@ -1,11 +1,35 @@
 # brk
 
-Forced-break activity monitor for Linux/X11.
+A forced-break activity monitor for Linux/X11. Unlike other break tools,
+brk lets you end a break by **completing the task it's nudging you to
+do** — verified via a local HTTP POST. Action-gated unlock instead of
+forced waiting.
 
-After 30 minutes of continuous keyboard/mouse activity, `brk` pops a
-fullscreen `xterm` showing a 5-minute countdown and grabs all input until the
-timer hits zero. Any key/click during the break flashes a message under the
-timer. Five minutes of inactivity at any point resets the activity counter.
+```
+brk monitor \
+    --webhook 'drink-water:Drink some water' \
+    --webhook 'stand-up:Stand up and stretch'
+```
+
+After 30 min of continuous keyboard/mouse activity, brk takes over the
+screen, picks one webhook at random, and shows its message under a 5-min
+countdown. POSTing the matching payload to `http://127.0.0.1:8765/` ends
+the break immediately:
+
+```
+curl --data-binary 'drink-water' http://127.0.0.1:8765/   # break ends
+curl --data-binary 'wrong'       http://127.0.0.1:8765/   # ignored
+```
+
+Wire that POST to a phone shortcut, a Home Assistant automation, a
+smart-watch button — anything that fires when you've actually done the
+thing. The break becomes a verified completion checkpoint instead of five
+minutes of forced waiting.
+
+Without any `--webhook`, brk runs as a plain timer-based forced break with
+the usual extras (blackout windows, dynamic message sources, an escape
+key — see below). 5 min of idle resets the activity counter; any
+key/click during a break flashes a hint.
 
 ## Build
 
