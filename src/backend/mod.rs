@@ -11,12 +11,14 @@
 //! free of any windowing-system specifics. `select` picks the right
 //! implementation for the current session.
 
+use std::env;
 use std::error::Error;
 use std::time::Duration;
 
 use crate::config::Webhook;
 use crate::settings::Settings;
 
+mod wayland;
 mod x11;
 
 /// Platform-neutral parameters for a single break. The backend supplies
@@ -47,9 +49,40 @@ pub trait Backend {
     fn escape_label(&self) -> &str;
 }
 
-/// Construct the backend for the current session. Today this is always the
-/// X11 backend; a Wayland backend will slot in here behind a
-/// `WAYLAND_DISPLAY` check.
+/// Which backend implementation to run.
+enum BackendKind {
+    X11,
+    Wayland,
+}
+
+/// Resolve the backend for this session. An explicit `BRK_BACKEND=x11|wayland`
+/// always wins; otherwise we auto-detect.
+///
+/// Auto-detect deliberately stays on X11 even when `WAYLAND_DISPLAY` is set,
+/// because the Wayland backend is still a stub and X11 works under XWayland.
+/// Flip the `WAYLAND_DISPLAY` branch below to [`BackendKind::Wayland`] once
+/// the Wayland backend can actually present a break.
+fn desired_kind() -> BackendKind {
+    match env::var("BRK_BACKEND").ok().as_deref() {
+        Some("wayland") => return BackendKind::Wayland,
+        Some("x11") => return BackendKind::X11,
+        Some(other) if !other.trim().is_empty() => {
+            eprintln!("brk: ignoring unknown BRK_BACKEND={other:?} (expected 'x11' or 'wayland')");
+        }
+        _ => {}
+    }
+    let _on_wayland = env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    BackendKind::X11
+}
+
+/// Construct the backend for the current session. See [`desired_kind`] for
+/// the selection policy.
 pub fn select(settings: &Settings) -> Result<Box<dyn Backend>, Box<dyn Error>> {
-    Ok(Box::new(x11::X11Backend::new(settings)?))
+    match desired_kind() {
+        BackendKind::Wayland => {
+            eprintln!("brk: using the Wayland backend (experimental)");
+            Ok(Box::new(wayland::WaylandBackend::new(settings)?))
+        }
+        BackendKind::X11 => Ok(Box::new(x11::X11Backend::new(settings)?)),
+    }
 }
