@@ -1,19 +1,17 @@
 //! Wayland backend.
 //!
-//! Connection + capability check are implemented: [`WaylandBackend::new`]
-//! opens the Wayland display, runs the registry roundtrip, and verifies the
-//! compositor advertises every global brk needs (failing with a precise
-//! message otherwise). [`idle_ms`](WaylandBackend::idle_ms) and
-//! [`run_break`](WaylandBackend::run_break) are still stubs — the live
-//! connection handles are held on the struct for those steps to consume.
+//! Connection, capability check, and idle sensing are implemented.
+//! [`WaylandBackend::new`] opens the display, verifies the required globals,
+//! and arms an `ext-idle-notify-v1` notification at the configured idle-reset
+//! threshold; [`idle_ms`](WaylandBackend::idle_ms) pumps the event queue and
+//! reports the idle state to the shared `ActivityCounter`.
+//! [`run_break`](WaylandBackend::run_break) is still a stub.
 //!
 //! Selection is gated (see [`super::select`]) so X11 — which works under
 //! XWayland too — stays the default until this can actually present a break.
 //!
-//! Intended implementation, niri first (Wayland has no portable input grab,
-//! so the overlay/block tier is per-compositor; see README "Known limitations"):
-//!   * idle    — `ext-idle-notify-v1` (event-driven idled/resumed); replaces
-//!     XScreenSaver polling.
+//! Remaining work, niri first (Wayland has no portable input grab, so the
+//! overlay/block tier is per-compositor; see README "Known limitations"):
 //!   * overlay — a `wlr-layer-shell` surface on the overlay layer covering
 //!     every output, rendering the existing [`crate::countdown::glyphs`] table
 //!     to a `softbuffer` pixel buffer.
@@ -29,7 +27,10 @@ use wayland_client::protocol::{
     wl_compositor::WlCompositor, wl_output::WlOutput, wl_registry, wl_seat::WlSeat, wl_shm::WlShm,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
-use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1;
+use wayland_protocols::ext::idle_notify::v1::client::{
+    ext_idle_notification_v1::{self, ExtIdleNotificationV1},
+    ext_idle_notifier_v1::ExtIdleNotifierV1,
+};
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 
 use crate::settings::Settings;
@@ -46,11 +47,15 @@ fn unimplemented(what: &str) -> Box<dyn Error> {
     .into()
 }
 
-/// Dispatch target for the event queue. Empty for now; the idle and overlay
-/// steps will grow it with the per-protocol state (idle notifications,
-/// layer surface, keyboard focus, …).
+/// Dispatch target for the event queue. Holds the idle flag the idle
+/// notification toggles; the overlay step will grow it with the layer
+/// surface and keyboard-focus state.
 #[derive(Default)]
-struct State;
+struct State {
+    /// `true` between an `idled` and the following `resumed` event — i.e. the
+    /// seat has been inactive for at least the configured threshold.
+    idle: bool,
+}
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     fn event(
@@ -66,9 +71,31 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     }
 }
 
-// The connection handles below `escape_label` are established by `new` and
-// consumed by the idle/overlay steps that follow; they read as dead until
-// then. `escape_label` is read now via the trait method.
+impl Dispatch<ExtIdleNotificationV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _notification: &ExtIdleNotificationV1,
+        event: ext_idle_notification_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_idle_notification_v1::Event::Idled => state.idle = true,
+            ext_idle_notification_v1::Event::Resumed => state.idle = false,
+            _ => {}
+        }
+    }
+}
+
+// The idle notifier and seat emit nothing we care about (the notifier has no
+// events; seat capability/name events are irrelevant here).
+wayland_client::delegate_noop!(State: ExtIdleNotifierV1);
+wayland_client::delegate_noop!(State: ignore WlSeat);
+
+// Live now: queue, state, idle_threshold_ms, escape_label. The rest are held
+// for the overlay step (conn, globals, qh) or to keep their Wayland objects
+// alive for the connection's lifetime (seat, notifier, notification).
 #[allow(dead_code)]
 pub struct WaylandBackend {
     conn: Connection,
@@ -76,6 +103,13 @@ pub struct WaylandBackend {
     queue: EventQueue<State>,
     qh: QueueHandle<State>,
     state: State,
+    seat: WlSeat,
+    notifier: ExtIdleNotifierV1,
+    notification: ExtIdleNotificationV1,
+    /// Threshold mirrored from `idle_reset_secs`; reported by `idle_ms` when
+    /// the seat is idle so `ActivityCounter` resets at the same point it would
+    /// under X11.
+    idle_threshold_ms: u32,
     /// Escape-key description for the startup log. The Wayland keyboard (and
     /// thus whether the key resolves on the active layout) isn't open yet, so
     /// for now this is just the configured name.
@@ -87,12 +121,39 @@ impl WaylandBackend {
         let conn = Connection::connect_to_env()
             .map_err(|e| format!("cannot connect to the Wayland display: {e}"))?;
 
-        let (globals, queue) = registry_queue_init::<State>(&conn)
+        let (globals, mut queue) = registry_queue_init::<State>(&conn)
             .map_err(|e| format!("Wayland registry initialization failed: {e}"))?;
 
         require_globals(&globals)?;
 
         let qh = queue.handle();
+
+        // First advertised seat. brk assumes a single seat; a multi-seat
+        // setup would idle-track only the first one.
+        let seat: WlSeat = globals
+            .bind(&qh, 1..=WlSeat::interface().version, ())
+            .map_err(|e| format!("failed to bind wl_seat: {e}"))?;
+        let notifier: ExtIdleNotifierV1 = globals
+            .bind(&qh, 1..=2, ())
+            .map_err(|e| format!("failed to bind ext_idle_notifier_v1: {e}"))?;
+
+        let idle_threshold_ms = settings.idle_reset_secs.saturating_mul(1000);
+
+        // Prefer the v2 input-idle notification: it ignores idle inhibitors,
+        // so it tracks raw keyboard/pointer input the way XScreenSaver's
+        // ms_since_user_input does. Fall back to the v1 request otherwise.
+        let notification = if notifier.version() >= 2 {
+            notifier.get_input_idle_notification(idle_threshold_ms, &seat, &qh, ())
+        } else {
+            notifier.get_idle_notification(idle_threshold_ms, &seat, &qh, ())
+        };
+
+        let mut state = State::default();
+        // Flush the bind + notification requests and surface any protocol
+        // error here rather than on the first idle_ms call.
+        queue
+            .roundtrip(&mut state)
+            .map_err(|e| format!("Wayland initial roundtrip failed: {e}"))?;
 
         let escape_label = if settings.escape.is_enabled() {
             settings.escape.key_name.clone()
@@ -105,7 +166,11 @@ impl WaylandBackend {
             globals,
             queue,
             qh,
-            state: State,
+            state,
+            seat,
+            notifier,
+            notification,
+            idle_threshold_ms,
             escape_label,
         })
     }
@@ -154,10 +219,22 @@ fn require_globals(globals: &GlobalList) -> Result<(), Box<dyn Error>> {
 
 impl Backend for WaylandBackend {
     fn idle_ms(&mut self) -> Result<u32, Box<dyn Error>> {
-        // TODO: bind ext_idle_notifier_v1 from self.globals, create a
-        // notification at the idle threshold, and translate idled/resumed
-        // events (pumped on self.queue) into a reading for ActivityCounter.
-        Err(unimplemented("idle sensing"))
+        // Drain idle/resume events the compositor has sent since the last
+        // tick. A roundtrip once per second is cheap and guarantees we see
+        // any state change before reporting.
+        self.queue
+            .roundtrip(&mut self.state)
+            .map_err(|e| format!("Wayland idle event dispatch failed: {e}"))?;
+
+        // ext-idle-notify is edge-triggered, so we report a thresholded value
+        // rather than a true elapsed time: past the threshold once idled,
+        // zero otherwise. ActivityCounter only compares against the threshold,
+        // so this drives it exactly as XScreenSaver's ms_since_user_input did.
+        Ok(if self.state.idle {
+            self.idle_threshold_ms
+        } else {
+            0
+        })
     }
 
     fn run_break(&mut self, _spec: &BreakSpec) -> Result<(), Box<dyn Error>> {
