@@ -333,13 +333,44 @@ brk monitor --idle-reset-secs 5 --activity-secs 20 --break-secs 5
 
 ## Known limitations
 
-- **X11 only.** Wayland has no global input-grab API; supporting it would
-  require a per-compositor backend or an evdev-based hard block.
+- **X11 only (Wayland is WIP).** Wayland has no global input-grab API;
+  supporting it requires a per-compositor backend or an evdev-based hard
+  block. An experimental Wayland backend is taking shape — see
+  [Wayland (experimental)](#wayland-experimental).
 - **Soft grab.** Ctrl-Alt-F1..F6 (TTY switch) and Magic SysRq still work
   during a break — those are handled by the kernel, below X. If you need a
   truly inescapable block, the `evdev` `EVIOCGRAB` path is the alternative.
 - **WM hotkeys.** Compositor-level keybindings (e.g. `Super+L`) may still
   fire because the window manager grabs them with higher priority.
+
+## Wayland (experimental)
+
+A Wayland backend is in progress, gated behind the `BRK_BACKEND` env var:
+
+```
+BRK_BACKEND=wayland brk monitor   # force the Wayland backend
+BRK_BACKEND=x11     brk monitor   # force X11 (also the default)
+```
+
+Auto-detection deliberately still picks X11 even under Wayland, since brk
+runs fine through XWayland. **What works today:** connecting to the
+compositor and idle/activity sensing via `ext-idle-notify-v1`. **What does
+not work yet:** the break overlay itself — `run_break` is unimplemented, so
+an actual break can't be shown. The overlay will need a compositor that
+implements `wlr-layer-shell` (wlroots-based — niri, sway, Hyprland; **not**
+GNOME). Development targets niri first.
+
+So `BRK_BACKEND=wayland` currently runs as far as the first break, then
+errors out. To sanity-check idle sensing in the meantime, run with short
+timings and watch the log:
+
+```
+BRK_BACKEND=wayland brk monitor --idle-reset-secs 5 --activity-secs 10
+```
+
+Stopping input for 5 s logs an activity-counter reset; 10 s of continuous
+input then attempts a break and fails with "not implemented yet (break
+overlay)" — which confirms the connection and idle path are working.
 
 ## Layout
 
