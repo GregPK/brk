@@ -31,6 +31,7 @@ pub struct BreakSpec<'a> {
     /// The webhook selected for this break, if any.
     pub webhook: Option<&'a Webhook>,
     pub webhook_port: u16,
+    pub webhook_bind: &'a str,
 }
 
 /// One windowing-system backend: idle sensing plus break presentation and

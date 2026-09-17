@@ -64,7 +64,8 @@ brk monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
 | `--blackout-cmd CMD`| *unset* | shell command run at each break decision; non-zero exit suppresses the break |
 | `--webhook 'P:M'`   | *none*  | webhook entry — payload `P` paired with message `M`. Repeatable; one is picked at random per break |
 | `--webhook-cmd CMD` | *unset* | shell command that produces webhooks dynamically (one `payload: message` per line on stdout) |
-| `--webhook-port N`  | 8765    | localhost port for the webhook HTTP listener |
+| `--webhook-port N`  | 8765    | port for the webhook HTTP listener |
+| `--webhook-bind IP` | 127.0.0.1 | listener address; use `0.0.0.0` for trusted-LAN access |
 | `-c`, `--config-file` | `$XDG_CONFIG_HOME/brk/config.toml` if present | load options from a TOML file (CLI overrides values from it) |
 | `--save-config NAME` | — | write CLI-supplied options to a new TOML file and exit; refuses to overwrite |
 | `--save-config-snapshot NAME` | — | write the *effective* config (loaded file + CLI overrides) and exit; refuses to overwrite |
@@ -135,9 +136,9 @@ whatever `--message-cmd` would have produced, and the SPACE refresh is a
 no-op because the message is static for the duration of the break. The timer
 and `--escape-key` still end the break the usual way.
 
-The HTTP listener binds to **127.0.0.1 only** — no auth; matching is the
-security model. Lifetime is exactly the break: it starts after the X grab
-and stops on cleanup.
+The HTTP listener binds to **127.0.0.1 by default**. Set `--webhook-bind
+0.0.0.0` only when trusted-LAN devices need access. There is no auth; the
+matching payload is the security model. The listener exists only during a break.
 
 ### Showing a message below the timer
 
@@ -395,4 +396,3 @@ src/
 - [ ] Add some kind of general status of the running monitors (let's start with activity time and percentage of done)
 - [ ] Is there a cross WM way to have a tray icon? What would it take to make it dynamic (ie progress bar or percent)
 - [ ] Option for multi monitor fix
-

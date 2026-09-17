@@ -87,6 +87,10 @@ pub struct MonitorCli {
     /// localhost port for the webhook HTTP listener. Default 8765.
     #[arg(long)]
     pub webhook_port: Option<u16>,
+
+    /// IP address on which the webhook listener accepts connections.
+    #[arg(long)]
+    pub webhook_bind: Option<String>,
 }
 
 fn parse_webhook_arg(s: &str) -> Result<Webhook, String> {
@@ -123,6 +127,7 @@ impl MonitorCli {
             blackout: None,
             blackout_cmd: self.blackout_cmd,
             webhook_port: self.webhook_port,
+            webhook_bind: self.webhook_bind,
             webhooks: None,
             webhook_cmd: self.webhook_cmd,
         };
@@ -265,6 +270,7 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
                 message_cmd: &settings.message_cmd,
                 webhook: selected.as_ref(),
                 webhook_port: settings.webhook.port,
+                webhook_bind: &settings.webhook.bind,
             })?;
             counter.reset();
         }

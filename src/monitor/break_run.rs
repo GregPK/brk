@@ -33,6 +33,7 @@ pub(crate) struct BreakContext<'a> {
     pub escape_hint: Option<&'a str>,
     pub webhook: Option<&'a Webhook>,
     pub webhook_port: u16,
+    pub webhook_bind: &'a str,
 }
 
 pub(crate) fn run_break(ctx: BreakContext<'_>) -> Result<(), Box<dyn Error>> {
@@ -105,11 +106,15 @@ pub(crate) fn run_break(ctx: BreakContext<'_>) -> Result<(), Box<dyn Error>> {
     // Spin up the webhook HTTP listener if a webhook was selected. Bind
     // failure is logged and the break falls back to timer-only.
     let (webhook_listener, webhook_rx) = if let Some(w) = ctx.webhook {
-        match webhook::start_listener(ctx.webhook_port, w.payload.clone()) {
+        match webhook::start_listener(
+            ctx.webhook_bind,
+            ctx.webhook_port,
+            w.payload.clone(),
+        ) {
             Ok((listener, rx)) => {
                 eprintln!(
-                    "brk: listening for webhook '{}' on http://127.0.0.1:{}/",
-                    w.payload, ctx.webhook_port
+                    "brk: listening for webhook '{}' on http://{}:{}/",
+                    w.payload, ctx.webhook_bind, ctx.webhook_port
                 );
                 (Some(listener), Some(rx))
             }

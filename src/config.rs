@@ -28,6 +28,8 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook_port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub webhook_bind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub webhooks: Option<Vec<Webhook>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook_cmd: Option<String>,
@@ -68,6 +70,9 @@ impl Config {
         }
         if other.webhook_port.is_some() {
             self.webhook_port = other.webhook_port;
+        }
+        if other.webhook_bind.is_some() {
+            self.webhook_bind = other.webhook_bind;
         }
         if other.webhooks.is_some() {
             self.webhooks = other.webhooks;

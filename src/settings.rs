@@ -21,6 +21,7 @@ pub mod defaults {
     pub const BREAK_SECS: u32 = 300;
     pub const ESCAPE_KEY: &str = "F9";
     pub const WEBHOOK_PORT: u16 = 8765;
+    pub const WEBHOOK_BIND: &str = "127.0.0.1";
 }
 
 #[derive(Debug, Clone)]
@@ -57,6 +58,7 @@ pub struct WebhookSettings {
     /// Empty string means "no command configured".
     pub cmd: String,
     pub port: u16,
+    pub bind: String,
 }
 
 impl WebhookSettings {
@@ -105,6 +107,9 @@ impl Settings {
             entries: cfg.webhooks.unwrap_or_default(),
             cmd: cfg.webhook_cmd.unwrap_or_default(),
             port: cfg.webhook_port.unwrap_or(defaults::WEBHOOK_PORT),
+            bind: cfg
+                .webhook_bind
+                .unwrap_or_else(|| defaults::WEBHOOK_BIND.to_string()),
         };
 
         Ok(Settings {
@@ -161,6 +166,7 @@ mod tests {
         assert_eq!(s.escape.key_name, defaults::ESCAPE_KEY);
         assert!(s.escape.is_enabled());
         assert_eq!(s.webhook.port, defaults::WEBHOOK_PORT);
+        assert_eq!(s.webhook.bind, defaults::WEBHOOK_BIND);
         assert!(!s.blackout.is_configured());
         assert!(!s.webhook.is_configured());
     }

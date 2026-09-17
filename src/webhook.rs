@@ -18,7 +18,7 @@ const BAD_RESP: &[u8] =
     b"HTTP/1.1 400 Bad Request\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbad\n";
 
 /// HTTP listener that signals through an mpsc channel when a POST body
-/// matches the expected payload. Bound to 127.0.0.1 and stopped at break end.
+/// matches the expected payload. Stopped at break end.
 pub struct Listener {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
@@ -46,8 +46,12 @@ impl Drop for Listener {
     }
 }
 
-pub fn start_listener(port: u16, expected_payload: String) -> io::Result<(Listener, Receiver<()>)> {
-    let tcp = TcpListener::bind(("127.0.0.1", port))?;
+pub fn start_listener(
+    bind: &str,
+    port: u16,
+    expected_payload: String,
+) -> io::Result<(Listener, Receiver<()>)> {
+    let tcp = TcpListener::bind((bind, port))?;
     let actual_port = tcp.local_addr()?.port();
     tcp.set_nonblocking(true)?;
 
@@ -311,7 +315,7 @@ mod tests {
 
     #[test]
     fn listener_matches_correct_payload() {
-        let (l, rx) = start_listener(0, "drink-water".to_string()).unwrap();
+        let (l, rx) = start_listener("127.0.0.1", 0, "drink-water".to_string()).unwrap();
         let port = l.port();
 
         let resp = post(port, "hello");
@@ -329,7 +333,7 @@ mod tests {
 
     #[test]
     fn listener_trims_trailing_newline_in_body() {
-        let (l, rx) = start_listener(0, "ping".to_string()).unwrap();
+        let (l, rx) = start_listener("127.0.0.1", 0, "ping".to_string()).unwrap();
         let port = l.port();
         let resp = post(port, "ping\n");
         assert!(resp.contains("matched"), "got: {resp}");
@@ -340,7 +344,7 @@ mod tests {
 
     #[test]
     fn listener_stops_quickly() {
-        let (l, _rx) = start_listener(0, "foo".to_string()).unwrap();
+        let (l, _rx) = start_listener("127.0.0.1", 0, "foo".to_string()).unwrap();
         let start = std::time::Instant::now();
         drop(l);
         assert!(

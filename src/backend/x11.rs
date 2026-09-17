@@ -90,6 +90,7 @@ impl Backend for X11Backend {
             escape_hint: self.escape_hint.as_deref(),
             webhook: spec.webhook,
             webhook_port: spec.webhook_port,
+            webhook_bind: spec.webhook_bind,
         })
     }
 
