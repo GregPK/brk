@@ -54,7 +54,6 @@ impl ActivityCounter {
         self.announced_idle = false;
     }
 
-    #[cfg(test)]
     pub fn active_secs(&self) -> u32 {
         self.active_secs
     }

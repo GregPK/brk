@@ -10,6 +10,7 @@ use clap::Args;
 use crate::backend::{self, BreakSpec};
 use crate::config::{self, Config, Webhook};
 use crate::settings::Settings;
+use crate::status::{Publisher, Snapshot};
 use crate::webhook;
 
 pub mod blackout;
@@ -213,10 +214,19 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
     );
 
     let mut counter = ActivityCounter::new();
+    let status = Publisher::new()?;
     loop {
         sleep(Duration::from_secs(1));
         let idle_ms = backend.idle_ms()?;
         let tick = counter.tick(idle_ms, settings.idle_reset_secs);
+        let mut snapshot = Snapshot::monitoring(
+            counter.active_secs(),
+            settings.activity_secs,
+            idle_ms / 1000,
+            settings.idle_reset_secs,
+            settings.break_secs,
+        );
+        status.publish(&snapshot)?;
         if tick.log_idle_reset {
             eprintln!("brk: idle threshold reached, activity counter reset");
         }
@@ -233,6 +243,13 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
                 };
                 eprintln!("brk: activity threshold reached, but in blackout ({reason}); skipping break");
                 counter.reset();
+                status.publish(&Snapshot::monitoring(
+                    0,
+                    settings.activity_secs,
+                    idle_ms / 1000,
+                    settings.idle_reset_secs,
+                    settings.break_secs,
+                ))?;
                 continue;
             }
             // Resolve the webhook candidates for THIS break: dynamic cmd
@@ -265,6 +282,17 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
                 "brk: activity threshold reached, starting {}s break",
                 settings.break_secs
             );
+            let webhook_url = selected.as_ref().map(|_| {
+                format!(
+                    "http://{}:{}/",
+                    settings.webhook.bind, settings.webhook.port
+                )
+            });
+            snapshot.start_break(
+                selected.as_ref().map(|webhook| webhook.message.clone()),
+                webhook_url,
+            );
+            status.publish(&snapshot)?;
             backend.run_break(&BreakSpec {
                 duration: Duration::from_secs(u64::from(settings.break_secs)),
                 message_cmd: &settings.message_cmd,
@@ -273,6 +301,13 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
                 webhook_bind: &settings.webhook.bind,
             })?;
             counter.reset();
+            status.publish(&Snapshot::monitoring(
+                0,
+                settings.activity_secs,
+                0,
+                settings.idle_reset_secs,
+                settings.break_secs,
+            ))?;
         }
     }
 }

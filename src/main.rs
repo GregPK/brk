@@ -6,6 +6,7 @@ mod grab;
 mod ipc;
 mod monitor;
 mod settings;
+mod status;
 mod webhook;
 
 use std::process::ExitCode;
@@ -26,6 +27,8 @@ enum Command {
     Monitor(monitor::MonitorCli),
     /// (internal) Draw the countdown UI inside xterm. Spawned by monitor.
     Countdown(countdown::CountdownCli),
+    /// Show progress and state from the running monitor.
+    Status,
 }
 
 fn main() -> ExitCode {
@@ -33,6 +36,7 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Command::Monitor(args) => monitor::run(args),
         Command::Countdown(args) => countdown::run(args),
+        Command::Status => status::print(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

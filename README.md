@@ -47,6 +47,12 @@ Requires: X11 session, `xterm` on `$PATH`, the XScreenSaver X extension
 brk monitor
 ```
 
+Inspect the running monitor's current phase and progress from another shell:
+
+```
+brk status
+```
+
 Custom timings (useful for verifying behavior without waiting 30 minutes):
 
 ```
@@ -393,6 +399,6 @@ src/
 - [x] Use [tachyonfx](https://github.com/ratatui/tachyonfx) with the wave
       pattern as the refresh transition for the message block.
 - [ ] Make sure we can run several monitors at the same time (ie. micro brea (now)+ rest break (longer rest))
-- [ ] Add some kind of general status of the running monitors (let's start with activity time and percentage of done)
+- [x] Add `brk status` with the running monitor's phase and activity progress.
 - [ ] Is there a cross WM way to have a tray icon? What would it take to make it dynamic (ie progress bar or percent)
 - [ ] Option for multi monitor fix

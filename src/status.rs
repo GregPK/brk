@@ -1,0 +1,199 @@
+//! Runtime status publication and the `brk status` command.
+
+use std::error::Error;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub struct Snapshot {
+    pub pid: u32,
+    pub phase: String,
+    pub active_secs: u32,
+    pub activity_secs: u32,
+    pub idle_secs: u32,
+    pub idle_reset_secs: u32,
+    pub break_secs: u32,
+    pub break_started: Option<u64>,
+    pub message: Option<String>,
+    pub webhook_url: Option<String>,
+    pub updated_at: u64,
+}
+
+impl Snapshot {
+    pub fn monitoring(
+        active_secs: u32,
+        activity_secs: u32,
+        idle_secs: u32,
+        idle_reset_secs: u32,
+        break_secs: u32,
+    ) -> Self {
+        Self {
+            pid: std::process::id(),
+            phase: if idle_secs >= idle_reset_secs {
+                "idle".into()
+            } else {
+                "active".into()
+            },
+            active_secs,
+            activity_secs,
+            idle_secs,
+            idle_reset_secs,
+            break_secs,
+            break_started: None,
+            message: None,
+            webhook_url: None,
+            updated_at: now_secs(),
+        }
+    }
+
+    pub fn start_break(&mut self, message: Option<String>, webhook_url: Option<String>) {
+        self.phase = "break".into();
+        self.break_started = Some(now_secs());
+        self.message = message;
+        self.webhook_url = webhook_url;
+        self.updated_at = now_secs();
+    }
+}
+
+pub struct Publisher {
+    path: PathBuf,
+    pid: u32,
+}
+
+impl Publisher {
+    pub fn new() -> Result<Self, Box<dyn Error>> {
+        let path = status_path();
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(Self {
+            path,
+            pid: std::process::id(),
+        })
+    }
+
+    pub fn publish(&self, snapshot: &Snapshot) -> Result<(), Box<dyn Error>> {
+        let body = toml::to_string(snapshot)?;
+        let tmp = self.path.with_extension(format!("tmp-{}", self.pid));
+        fs::write(&tmp, body)?;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+        fs::rename(tmp, &self.path)?;
+        Ok(())
+    }
+}
+
+impl Drop for Publisher {
+    fn drop(&mut self) {
+        let owned = read_snapshot(&self.path)
+            .map(|snapshot| snapshot.pid == self.pid)
+            .unwrap_or(false);
+        if owned {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+pub fn print() -> Result<(), Box<dyn Error>> {
+    let path = status_path();
+    let snapshot =
+        read_snapshot(&path).map_err(|_| "monitor is not running (no readable runtime status)")?;
+    if !process_exists(snapshot.pid) {
+        return Err(format!(
+            "monitor is not running (stale status for PID {})",
+            snapshot.pid
+        )
+        .into());
+    }
+
+    println!("running: yes (pid {})", snapshot.pid);
+    println!("state: {}", snapshot.phase);
+    if snapshot.phase == "break" {
+        let elapsed =
+            now_secs().saturating_sub(snapshot.break_started.unwrap_or(snapshot.updated_at));
+        let remaining = u64::from(snapshot.break_secs).saturating_sub(elapsed);
+        println!("break remaining: {}", format_duration(remaining));
+        if let Some(message) = snapshot.message.as_deref() {
+            println!("message: {message}");
+        }
+        if let Some(url) = snapshot.webhook_url.as_deref() {
+            println!("webhook: {url}");
+        }
+    } else {
+        let percent = if snapshot.activity_secs == 0 {
+            100
+        } else {
+            snapshot.active_secs.saturating_mul(100) / snapshot.activity_secs
+        };
+        println!(
+            "activity: {} / {} ({percent}%)",
+            format_duration(u64::from(snapshot.active_secs)),
+            format_duration(u64::from(snapshot.activity_secs)),
+        );
+        let remaining = snapshot.activity_secs.saturating_sub(snapshot.active_secs);
+        println!("next break: {}", format_duration(u64::from(remaining)));
+        println!(
+            "idle: {} / {}",
+            format_duration(u64::from(snapshot.idle_secs)),
+            format_duration(u64::from(snapshot.idle_reset_secs)),
+        );
+    }
+    Ok(())
+}
+
+fn status_path() -> PathBuf {
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir).join("brk").join("status.toml");
+    }
+    std::env::temp_dir()
+        .join(format!("brk-{}", unsafe { libc::geteuid() }))
+        .join("status.toml")
+}
+
+fn read_snapshot(path: &PathBuf) -> Result<Snapshot, Box<dyn Error>> {
+    Ok(toml::from_str(&fs::read_to_string(path)?)?)
+}
+
+fn process_exists(pid: u32) -> bool {
+    PathBuf::from(format!("/proc/{pid}")).exists()
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn format_duration(seconds: u64) -> String {
+    let minutes = seconds / 60;
+    let seconds = seconds % 60;
+    if minutes == 0 {
+        format!("{seconds}s")
+    } else {
+        format!("{minutes}m {seconds:02}s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_durations() {
+        assert_eq!(format_duration(9), "9s");
+        assert_eq!(format_duration(65), "1m 05s");
+    }
+
+    #[test]
+    fn snapshot_round_trips() {
+        let snapshot = Snapshot::monitoring(20, 100, 2, 60, 30);
+        let encoded = toml::to_string(&snapshot).unwrap();
+        assert_eq!(toml::from_str::<Snapshot>(&encoded).unwrap(), snapshot);
+    }
+}
