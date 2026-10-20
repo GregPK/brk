@@ -1,9 +1,9 @@
 //! Countdown: the in-xterm subprocess that draws the BREAK screen.
 //!
 //! Receives signals from the parent monitor over a FIFO (one byte per
-//! event today, see [`crate::monitor::break_run`]). The renderer lives in
-//! [`layout`]; the glyph table lives in [`glyphs`]; this file is the
-//! event loop + terminal lifecycle.
+//! event today, see [`crate::monitor::break_run`]). Rendering, scene data,
+//! animation, and product state live in focused sibling modules; this file
+//! owns the event loop and terminal lifecycle.
 
 use std::error::Error;
 use std::fs::{File, OpenOptions};
@@ -29,6 +29,11 @@ use tachyonfx::{fx, EffectManager};
 
 use crate::ipc::MonitorEvent;
 
+use animation::{update_ambient, AmbientState};
+use render::render_break_screen;
+use state::{ActivityLine, BreakScreenState, ConditionLine};
+use theme::BreakTheme;
+
 /// Command-line surface for `brk countdown`. Spawned by monitor inside
 /// xterm; not a user-facing subcommand in practice.
 #[derive(Args, Debug)]
@@ -38,56 +43,102 @@ pub struct CountdownCli {
     #[arg(long)]
     pub fifo: PathBuf,
 
-    /// Countdown duration in seconds.
+    /// Countdown duration in seconds. Omitted for a condition-only break.
     #[arg(long)]
-    pub seconds: u32,
+    pub seconds: Option<u32>,
 
-    /// Shell command whose first stdout line is shown during the break.
-    /// Re-run when SPACE is pressed.
+    /// Shell command whose first stdout line becomes the suggested activity.
+    /// Re-run when SPACE is pressed. Used when --activity-text is absent.
     #[arg(long)]
     pub message_cmd: Option<String>,
 
-    /// Static message text (webhook mode). Wins over --message-cmd.
+    /// Webhook payload, humanized into the break-ending condition.
     #[arg(long)]
-    pub message_text: Option<String>,
+    pub condition_payload: Option<String>,
+
+    /// Static suggested activity paired with a webhook payload.
+    #[arg(long)]
+    pub activity_text: Option<String>,
 
     /// Name of the key that ends the break (purely for the flash text).
     #[arg(long)]
     pub escape_key: Option<String>,
+
+    /// Disable ambient scene motion and slow the condition spinner.
+    #[arg(long)]
+    pub reduced_motion: bool,
 }
 
+mod animation;
 mod glyphs;
-mod layout;
+mod render;
+mod scene;
+mod state;
+mod theme;
 
 const FLASH_DURATION: Duration = Duration::from_millis(1500);
 const REFRESH_EFFECT_MS: u32 = 1200;
+const AMBIENT_TICK: Duration = Duration::from_millis(200);
+
+struct TerminalModeGuard;
+
+impl TerminalModeGuard {
+    fn enter() -> Result<Self, Box<dyn Error>> {
+        enable_raw_mode()?;
+        let mut stdout = std::io::stdout();
+        if let Err(error) = execute!(stdout, EnterAlternateScreen, Hide) {
+            let _ = disable_raw_mode();
+            return Err(error.into());
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for TerminalModeGuard {
+    fn drop(&mut self) {
+        let _ = execute!(std::io::stdout(), LeaveAlternateScreen, Show);
+        let _ = disable_raw_mode();
+    }
+}
 
 pub fn run(args: CountdownCli) -> Result<(), Box<dyn Error>> {
     let fifo_path = args.fifo;
-    let seconds = args.seconds;
     let message_cmd = args.message_cmd.unwrap_or_default();
-    let message_text = args.message_text;
-    let escape_key = args.escape_key.unwrap_or_default();
-
-    let flash_text = if escape_key.trim().is_empty() {
-        "Input blocked — wait for the timer to finish.".to_string()
-    } else {
-        format!(
-            "Input blocked — wait for the timer to finish.  ({} ends the break)",
-            escape_key.trim()
-        )
+    let total = args
+        .seconds
+        .map(|seconds| Duration::from_secs(u64::from(seconds)));
+    let condition = args
+        .condition_payload
+        .as_deref()
+        .and_then(ConditionLine::from_payload);
+    if total.is_none() && condition.is_none() {
+        return Err("countdown requires a timer or a non-empty break condition".into());
+    }
+    let static_activity = args.activity_text;
+    let activity_is_static = static_activity
+        .as_deref()
+        .is_some_and(|activity| !activity.trim().is_empty());
+    let activity = static_activity
+        .as_deref()
+        .and_then(ActivityLine::from_suggestion)
+        .or_else(|| {
+            if message_cmd.trim().is_empty() {
+                None
+            } else {
+                ActivityLine::from_suggestion(&capture_message(&message_cmd))
+            }
+        });
+    let mut state = BreakScreenState {
+        timer: total,
+        condition,
+        activity,
+        reduced_motion: args.reduced_motion,
+        input_locked: true,
+        escape_key: args.escape_key.filter(|key| !key.trim().is_empty()),
+        flash: false,
     };
-
-    // Webhook mode passes the message directly via --message-text; that wins
-    // over --message-cmd (and SPACE refresh is a no-op since there's no
-    // command to re-run).
-    let mut message = if let Some(t) = &message_text {
-        t.clone()
-    } else if message_cmd.trim().is_empty() {
-        String::new()
-    } else {
-        capture_message(&message_cmd)
-    };
+    let theme = BreakTheme::default();
+    let mut ambient = AmbientState::default();
 
     let mut fifo: File = OpenOptions::new()
         .read(true)
@@ -95,23 +146,19 @@ pub fn run(args: CountdownCli) -> Result<(), Box<dyn Error>> {
         .open(&fifo_path)
         .map_err(|e| format!("failed to open FIFO {:?}: {}", fifo_path, e))?;
 
-    // Terminal setup
-    enable_raw_mode()?;
-    {
-        let mut stdout = std::io::stdout();
-        execute!(stdout, EnterAlternateScreen, Hide)?;
-    }
+    let _terminal_mode = TerminalModeGuard::enter()?;
     let backend = CrosstermBackend::new(std::io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
     let start = Instant::now();
-    let total = Duration::from_secs(u64::from(seconds));
 
     let mut effects: EffectManager<()> = EffectManager::default();
     let mut last_frame = Instant::now();
+    let mut last_ambient_tick = Instant::now();
     let mut animation_until: Option<Instant> = None;
 
-    let mut last_secs: i64 = -1;
+    let mut first_draw = true;
+    let mut last_secs: Option<u64> = None;
     let mut flash_until: Option<Instant> = None;
     let mut last_flash_drawn = false;
     let mut last_size: Option<(u16, u16)> = None;
@@ -120,10 +167,17 @@ pub fn run(args: CountdownCli) -> Result<(), Box<dyn Error>> {
     let result = (|| -> Result<(), Box<dyn Error>> {
         loop {
             let elapsed_total = start.elapsed();
-            if elapsed_total >= total {
-                break;
+            if let Some(total) = total {
+                if elapsed_total >= total {
+                    break;
+                }
+                let remaining = total.saturating_sub(elapsed_total);
+                let display_seconds = remaining
+                    .as_secs()
+                    .saturating_add(u64::from(remaining.subsec_nanos() > 0));
+                state.timer = Some(Duration::from_secs(display_seconds));
             }
-            let remaining = (total - elapsed_total).as_secs() as i64;
+            let remaining = state.timer.map(|duration| duration.as_secs());
 
             let mut got_flash = false;
             let mut got_refresh = false;
@@ -148,11 +202,10 @@ pub fn run(args: CountdownCli) -> Result<(), Box<dyn Error>> {
             if got_flash {
                 flash_until = Some(Instant::now() + FLASH_DURATION);
             }
-            // SPACE refresh re-runs --message-cmd; it's a no-op when the
-            // message is static (webhook mode), since there's no command to
-            // re-run.
-            if got_refresh && message_text.is_none() && !message_cmd.trim().is_empty() {
-                message = capture_message(&message_cmd);
+            // SPACE refreshes the optional suggested activity independently
+            // of the webhook condition.
+            if got_refresh && !activity_is_static && !message_cmd.trim().is_empty() {
+                state.activity = ActivityLine::from_suggestion(&capture_message(&message_cmd));
                 // Diagonal wave: kx=0.5 gives more visible bands across the
                 // message width, ky=0.1 adds a slight diagonal tilt, kt=0.6
                 // keeps the temporal sweep slow enough to read.
@@ -163,16 +216,25 @@ pub fn run(args: CountdownCli) -> Result<(), Box<dyn Error>> {
                     .with_transition_width(0.08);
                 // Reset the manager so a fast second press doesn't pile up
                 // overlapping animations.
-                effects = EffectManager::default();
-                effects.add_effect(fx::coalesce(REFRESH_EFFECT_MS).with_pattern(pattern));
-                animation_until = Some(
-                    Instant::now() + Duration::from_millis(u64::from(REFRESH_EFFECT_MS) + 100),
-                );
-                last_secs = -1;
+                if !state.reduced_motion {
+                    effects = EffectManager::default();
+                    effects.add_effect(fx::coalesce(REFRESH_EFFECT_MS).with_pattern(pattern));
+                    animation_until = Some(
+                        Instant::now() + Duration::from_millis(u64::from(REFRESH_EFFECT_MS) + 100),
+                    );
+                }
+                first_draw = true;
             }
 
-            let flash_active = flash_until.is_some_and(|t| Instant::now() < t);
-            let animating = animation_until.is_some_and(|t| Instant::now() < t);
+            let now = Instant::now();
+            let flash_active = flash_until.is_some_and(|time| now < time);
+            state.flash = flash_active;
+            let animating = animation_until.is_some_and(|time| now < time);
+            let ambient_due = now.duration_since(last_ambient_tick) >= AMBIENT_TICK;
+            if ambient_due {
+                update_ambient(&mut ambient, &state);
+                last_ambient_tick = now;
+            }
 
             // xterm starts at its initial geometry and resizes to fullscreen
             // a moment later; force a redraw whenever the size changes so the
@@ -181,31 +243,25 @@ pub fn run(args: CountdownCli) -> Result<(), Box<dyn Error>> {
             let current_size = terminal_size().ok();
             let size_changed = current_size.is_some() && current_size != last_size;
 
-            let need_redraw = animating
+            let need_redraw = first_draw
+                || ambient_due
+                || animating
                 || size_changed
                 || remaining != last_secs
                 || flash_active != last_flash_drawn;
 
             if need_redraw {
-                let now = Instant::now();
                 let delta = now - last_frame;
                 last_frame = now;
 
                 terminal.draw(|frame| {
-                    let area = frame.area();
-                    let msg_area = layout::draw_frame(
-                        frame,
-                        area,
-                        remaining as u32,
-                        flash_active,
-                        &message,
-                        &flash_text,
-                    );
-                    if let Some(target) = msg_area {
+                    let activity_area = render_break_screen(frame, &state, &ambient, &theme);
+                    if let Some(target) = activity_area {
                         effects.process_effects(delta.into(), frame.buffer_mut(), target);
                     }
                 })?;
 
+                first_draw = false;
                 last_secs = remaining;
                 last_flash_drawn = flash_active;
                 last_size = current_size;
@@ -214,14 +270,10 @@ pub fn run(args: CountdownCli) -> Result<(), Box<dyn Error>> {
                 }
             }
 
-            sleep(Duration::from_millis(50));
+            sleep(Duration::from_millis(25));
         }
         Ok(())
     })();
-
-    // Restore terminal regardless of result.
-    let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen, Show);
-    let _ = disable_raw_mode();
 
     result
 }

@@ -26,8 +26,12 @@ mod x11;
 /// own state.
 pub struct BreakSpec<'a> {
     pub duration: Duration,
-    /// Shell command for the message line; empty string means "none".
+    /// Whether the configured duration is visible and ends the break. A
+    /// condition-only break may still fall back to it if its listener fails.
+    pub show_timer: bool,
+    /// Shell command for the suggested activity; empty string means "none".
     pub message_cmd: &'a str,
+    pub reduced_motion: bool,
     /// The webhook selected for this break, if any.
     pub webhook: Option<&'a Webhook>,
     pub webhook_port: u16,

@@ -29,9 +29,12 @@ pub struct Settings {
     pub idle_reset_secs: u32,
     pub activity_secs: u32,
     pub break_secs: u32,
-    /// Empty string means "no command configured" (the historical sentinel
-    /// for `--message-cmd` not being set).
+    /// Hide the timer when a usable webhook condition is active. Breaks with
+    /// no webhook still use the configured duration as a safe fallback.
+    pub condition_only: bool,
+    /// Empty string means no suggested-activity command is configured.
     pub message_cmd: String,
+    pub reduced_motion: bool,
     pub blackout: Blackout,
     pub webhook: WebhookSettings,
     pub escape: EscapeSetting,
@@ -91,7 +94,9 @@ impl Settings {
         let activity_secs = cfg.activity_secs.unwrap_or(defaults::ACTIVITY_SECS);
         // idle-reset still inherits break length when unset.
         let idle_reset_secs = cfg.idle_reset_secs.unwrap_or(break_secs);
+        let condition_only = cfg.condition_only.unwrap_or(false);
         let message_cmd = cfg.message_cmd.unwrap_or_default();
+        let reduced_motion = cfg.reduced_motion.unwrap_or(false);
 
         let escape = resolve_escape(
             cfg.escape_key
@@ -116,7 +121,9 @@ impl Settings {
             idle_reset_secs,
             activity_secs,
             break_secs,
+            condition_only,
             message_cmd,
+            reduced_motion,
             blackout,
             webhook,
             escape,
@@ -163,6 +170,8 @@ mod tests {
         assert_eq!(s.activity_secs, defaults::ACTIVITY_SECS);
         assert_eq!(s.break_secs, defaults::BREAK_SECS);
         assert_eq!(s.idle_reset_secs, defaults::BREAK_SECS); // inherits break-secs
+        assert!(!s.condition_only);
+        assert!(!s.reduced_motion);
         assert_eq!(s.escape.key_name, defaults::ESCAPE_KEY);
         assert!(s.escape.is_enabled());
         assert_eq!(s.webhook.port, defaults::WEBHOOK_PORT);
@@ -191,6 +200,18 @@ mod tests {
         };
         let s = Settings::from_config(cfg).unwrap();
         assert_eq!(s.idle_reset_secs, 15);
+    }
+
+    #[test]
+    fn display_preferences_are_resolved() {
+        let cfg = Config {
+            condition_only: Some(true),
+            reduced_motion: Some(true),
+            ..Default::default()
+        };
+        let settings = Settings::from_config(cfg).unwrap();
+        assert!(settings.condition_only);
+        assert!(settings.reduced_motion);
     }
 
     #[test]

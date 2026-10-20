@@ -4,7 +4,6 @@
 //! substitutes a single space).
 
 pub const GLYPH_H: u16 = 5;
-pub const GLYPH_W: u16 = 5;
 
 pub fn glyph(c: char) -> Option<[&'static str; 5]> {
     let up = c.to_ascii_uppercase();

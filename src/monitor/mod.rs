@@ -61,9 +61,18 @@ pub struct MonitorCli {
     #[arg(long)]
     pub break_secs: Option<u32>,
 
-    /// Shell command whose first stdout line is shown during the break.
+    /// For webhook breaks, wait for the condition without showing a timer.
+    /// Falls back to the configured timer if no webhook can be used.
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    pub condition_only: Option<bool>,
+
+    /// Shell command whose first stdout line is shown as a suggested activity.
     #[arg(long)]
     pub message_cmd: Option<String>,
+
+    /// Disable sunset shimmer, star twinkle, and sun pulsing.
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    pub reduced_motion: Option<bool>,
 
     /// Key that ends a break early (e.g. F9). Pass "none" to disable.
     #[arg(long)]
@@ -124,7 +133,9 @@ impl MonitorCli {
             idle_reset_secs: self.idle_reset_secs,
             activity_secs: self.activity_secs,
             break_secs: self.break_secs,
+            condition_only: self.condition_only,
             message_cmd: self.message_cmd,
+            reduced_motion: self.reduced_motion,
             escape_key: self.escape_key,
             blackout: None,
             blackout_cmd: self.blackout_cmd,
@@ -207,10 +218,20 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
     }
 
     eprintln!(
-        "brk monitor: idle-reset={}s activity={}s break={}s escape-key={}",
+        "brk monitor: idle-reset={}s activity={}s break={}s mode={} motion={} escape-key={}",
         settings.idle_reset_secs,
         settings.activity_secs,
         settings.break_secs,
+        if settings.condition_only {
+            "condition-only when available"
+        } else {
+            "timer"
+        },
+        if settings.reduced_motion {
+            "reduced"
+        } else {
+            "ambient"
+        },
         backend.escape_label()
     );
 
@@ -285,6 +306,12 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
             } else {
                 Some(candidates[webhook::pick_index(candidates.len())].clone())
             };
+            let show_timer = should_show_timer(settings.condition_only, selected.as_ref());
+            if settings.condition_only && show_timer {
+                eprintln!(
+                    "brk: condition-only requested but no displayable webhook condition is available; using the timer"
+                );
+            }
 
             if manual_break {
                 eprintln!(
@@ -306,11 +333,14 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
             snapshot.start_break(
                 selected.as_ref().map(|webhook| webhook.message.clone()),
                 webhook_url,
+                show_timer,
             );
             status.publish(&snapshot)?;
             backend.run_break(&BreakSpec {
                 duration: Duration::from_secs(u64::from(settings.break_secs)),
+                show_timer,
                 message_cmd: &settings.message_cmd,
+                reduced_motion: settings.reduced_motion,
                 webhook: selected.as_ref(),
                 webhook_port: settings.webhook.port,
                 webhook_bind: &settings.webhook.bind,
@@ -324,5 +354,31 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
                 settings.break_secs,
             ))?;
         }
+    }
+}
+
+fn should_show_timer(condition_only: bool, webhook: Option<&Webhook>) -> bool {
+    !condition_only || webhook.is_none_or(|webhook| webhook.payload.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn webhook(payload: &str) -> Webhook {
+        Webhook {
+            payload: payload.into(),
+            message: "Shoulder physio".into(),
+        }
+    }
+
+    #[test]
+    fn condition_only_requires_a_displayable_payload() {
+        let visible = webhook("go-outside");
+        let blank = webhook("   ");
+        assert!(!should_show_timer(true, Some(&visible)));
+        assert!(should_show_timer(true, Some(&blank)));
+        assert!(should_show_timer(true, None));
+        assert!(should_show_timer(false, Some(&visible)));
     }
 }

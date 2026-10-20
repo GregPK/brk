@@ -27,7 +27,9 @@ pub(crate) struct BreakContext<'a> {
     pub conn: &'a RustConnection,
     pub root: u32,
     pub duration: Duration,
+    pub show_timer: bool,
     pub message_cmd: &'a str,
+    pub reduced_motion: bool,
     pub space_keycode: Option<u8>,
     pub escape_keycode: Option<u8>,
     pub escape_hint: Option<&'a str>,
@@ -52,6 +54,31 @@ pub(crate) fn run_break(ctx: BreakContext<'_>) -> Result<(), Box<dyn Error>> {
         )
         .into());
     }
+    let _fifo_cleanup = RemoveFileOnDrop(fifo_path.clone());
+
+    // Start the completion listener before the screen so a condition-only
+    // break can safely fall back to its configured timer if binding fails.
+    let (webhook_listener, webhook_rx, active_webhook) = if let Some(webhook) = ctx.webhook {
+        match webhook::start_listener(ctx.webhook_bind, ctx.webhook_port, webhook.payload.clone()) {
+            Ok((listener, receiver)) => {
+                eprintln!(
+                    "brk: listening for webhook '{}' on http://{}:{}/",
+                    webhook.payload, ctx.webhook_bind, ctx.webhook_port
+                );
+                (Some(listener), Some(receiver), Some(webhook))
+            }
+            Err(error) => {
+                eprintln!(
+                    "brk: failed to start webhook listener on {}: {error}; using timer only",
+                    ctx.webhook_port
+                );
+                (None, None, None)
+            }
+        }
+    } else {
+        (None, None, None)
+    };
+    let timer_active = timer_is_active(ctx.show_timer, active_webhook.is_some());
 
     let self_path = std::env::current_exe()?;
     let mut cmd = Command::new("xterm");
@@ -73,23 +100,30 @@ pub(crate) fn run_break(ctx: BreakContext<'_>) -> Result<(), Box<dyn Error>> {
     .arg(&self_path)
     .arg("countdown")
     .arg("--fifo")
-    .arg(&fifo_path)
-    .arg("--seconds")
-    .arg(ctx.duration.as_secs().to_string());
-    // Webhook mode supplies a static message; otherwise the existing
-    // --message-cmd path runs in the countdown subprocess.
-    if let Some(w) = ctx.webhook {
-        cmd.arg("--message-text").arg(&w.message);
-        if !ctx.message_cmd.trim().is_empty() {
-            eprintln!(
-                "brk: --message-cmd is set but webhook mode is active for this break; using webhook message instead"
-            );
+    .arg(&fifo_path);
+    if timer_active {
+        cmd.arg("--seconds").arg(ctx.duration.as_secs().to_string());
+    }
+    if let Some(webhook) = active_webhook {
+        cmd.arg("--condition-payload").arg(&webhook.payload);
+        if !webhook.message.trim().is_empty() {
+            cmd.arg("--activity-text").arg(&webhook.message);
+            if !ctx.message_cmd.trim().is_empty() {
+                eprintln!(
+                    "brk: --message-cmd is set but the selected webhook provides an activity; using the webhook message"
+                );
+            }
+        } else if !ctx.message_cmd.trim().is_empty() {
+            cmd.arg("--message-cmd").arg(ctx.message_cmd);
         }
     } else if !ctx.message_cmd.trim().is_empty() {
         cmd.arg("--message-cmd").arg(ctx.message_cmd);
     }
     if let Some(hint) = ctx.escape_hint {
         cmd.arg("--escape-key").arg(hint);
+    }
+    if ctx.reduced_motion {
+        cmd.arg("--reduced-motion");
     }
     let mut xterm = cmd
         .stdin(Stdio::null())
@@ -101,93 +135,79 @@ pub(crate) fn run_break(ctx: BreakContext<'_>) -> Result<(), Box<dyn Error>> {
     // Give xterm a moment to map + start the countdown process (which opens the FIFO for read).
     sleep(Duration::from_millis(250));
 
-    let guard = grab::grab_all(ctx.conn, ctx.root)?;
-
-    // Spin up the webhook HTTP listener if a webhook was selected. Bind
-    // failure is logged and the break falls back to timer-only.
-    let (webhook_listener, webhook_rx) = if let Some(w) = ctx.webhook {
-        match webhook::start_listener(
-            ctx.webhook_bind,
-            ctx.webhook_port,
-            w.payload.clone(),
-        ) {
-            Ok((listener, rx)) => {
-                eprintln!(
-                    "brk: listening for webhook '{}' on http://{}:{}/",
-                    w.payload, ctx.webhook_bind, ctx.webhook_port
-                );
-                (Some(listener), Some(rx))
-            }
-            Err(e) => {
-                eprintln!(
-                    "brk: failed to start webhook listener on {}: {e}; using timer only",
-                    ctx.webhook_port
-                );
-                (None, None)
-            }
+    let guard = match grab::grab_all(ctx.conn, ctx.root) {
+        Ok(guard) => guard,
+        Err(error) => {
+            let _ = xterm.kill();
+            let _ = xterm.wait();
+            return Err(error);
         }
-    } else {
-        (None, None)
     };
 
-    let deadline = Instant::now() + ctx.duration;
+    let deadline = timer_active.then(|| Instant::now() + ctx.duration);
     let mut fifo_writer: Option<fs::File> = open_fifo_write(&fifo_path);
     let mut last_flash = Instant::now() - Duration::from_secs(1);
     let mut last_refresh = Instant::now() - Duration::from_secs(1);
 
-    let mut escaped = false;
-    while Instant::now() < deadline {
-        while let Some(ev) = ctx.conn.poll_for_event()? {
-            // Fallback/escape key ends the break immediately.
-            if let Event::KeyPress(kp) = &ev {
-                if ctx.escape_keycode.is_some() && Some(kp.detail) == ctx.escape_keycode {
-                    eprintln!("brk: escape key pressed, ending break early");
-                    escaped = true;
+    let result = (|| -> Result<(), Box<dyn Error>> {
+        let mut escaped = false;
+        while deadline.is_none_or(|deadline| Instant::now() < deadline) {
+            if let Some(status) = xterm.try_wait()? {
+                eprintln!("brk: break screen exited early ({status})");
+                break;
+            }
+
+            while let Some(ev) = ctx.conn.poll_for_event()? {
+                // Fallback/escape key ends the break immediately.
+                if let Event::KeyPress(kp) = &ev {
+                    if ctx.escape_keycode.is_some() && Some(kp.detail) == ctx.escape_keycode {
+                        eprintln!("brk: escape key pressed, ending break early");
+                        escaped = true;
+                        break;
+                    }
+                }
+
+                let event = classify_event(&ev, ctx.space_keycode);
+                let Some(event) = event else { continue };
+
+                let (last, min_gap) = match event {
+                    MonitorEvent::RefreshMessage => (&mut last_refresh, Duration::from_millis(500)),
+                    MonitorEvent::Flash => (&mut last_flash, Duration::from_millis(100)),
+                };
+                if last.elapsed() < min_gap {
+                    continue;
+                }
+
+                if fifo_writer.is_none() {
+                    fifo_writer = open_fifo_write(&fifo_path);
+                }
+                let mut clear_writer = false;
+                if let Some(writer) = fifo_writer.as_mut() {
+                    if writer.write_all(&[event.encode()]).is_err() {
+                        clear_writer = true;
+                    } else {
+                        let _ = writer.flush();
+                    }
+                }
+                if clear_writer {
+                    fifo_writer = None;
+                }
+                *last = Instant::now();
+            }
+            if escaped {
+                break;
+            }
+            // Webhook completion: same exit gate as the escape key.
+            if let Some(receiver) = webhook_rx.as_ref() {
+                if receiver.try_recv().is_ok() {
+                    eprintln!("brk: webhook payload received, ending break early");
                     break;
                 }
             }
-
-            let event = classify_event(&ev, ctx.space_keycode);
-            let Some(event) = event else { continue };
-
-            let (last, min_gap) = match event {
-                MonitorEvent::RefreshMessage => {
-                    (&mut last_refresh, Duration::from_millis(500))
-                }
-                MonitorEvent::Flash => (&mut last_flash, Duration::from_millis(100)),
-            };
-            if last.elapsed() < min_gap {
-                continue;
-            }
-
-            if fifo_writer.is_none() {
-                fifo_writer = open_fifo_write(&fifo_path);
-            }
-            let mut clear_writer = false;
-            if let Some(w) = fifo_writer.as_mut() {
-                if w.write_all(&[event.encode()]).is_err() {
-                    clear_writer = true;
-                } else {
-                    let _ = w.flush();
-                }
-            }
-            if clear_writer {
-                fifo_writer = None;
-            }
-            *last = Instant::now();
+            sleep(Duration::from_millis(20));
         }
-        if escaped {
-            break;
-        }
-        // Webhook completion: same exit gate as the escape key.
-        if let Some(rx) = webhook_rx.as_ref() {
-            if rx.try_recv().is_ok() {
-                eprintln!("brk: webhook payload received, ending break early");
-                break;
-            }
-        }
-        sleep(Duration::from_millis(20));
-    }
+        Ok(())
+    })();
 
     // Cleanup order: ungrab → stop webhook listener → kill+reap xterm → fifo.
     // RAII does the work; explicit `drop` is just to fix the ordering.
@@ -195,8 +215,15 @@ pub(crate) fn run_break(ctx: BreakContext<'_>) -> Result<(), Box<dyn Error>> {
     drop(webhook_listener);
     let _ = xterm.kill();
     let _ = xterm.wait();
-    let _ = fs::remove_file(&fifo_path);
-    Ok(())
+    result
+}
+
+struct RemoveFileOnDrop(PathBuf);
+
+impl Drop for RemoveFileOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 fn classify_event(ev: &Event, space_keycode: Option<u8>) -> Option<MonitorEvent> {
@@ -219,4 +246,20 @@ fn open_fifo_write(path: &Path) -> Option<fs::File> {
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
         .ok()
+}
+
+fn timer_is_active(show_timer: bool, webhook_listener_active: bool) -> bool {
+    show_timer || !webhook_listener_active
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn condition_only_falls_back_to_timer_without_listener() {
+        assert!(!timer_is_active(false, true));
+        assert!(timer_is_active(false, false));
+        assert!(timer_is_active(true, true));
+    }
 }

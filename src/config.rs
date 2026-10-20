@@ -18,7 +18,11 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub break_secs: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub condition_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message_cmd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reduced_motion: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub escape_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -35,8 +39,8 @@ pub struct Config {
     pub webhook_cmd: Option<String>,
 }
 
-/// One configured webhook entry: a payload that ends the break and the message
-/// shown during that break.
+/// One configured webhook entry: a payload that names and ends the condition,
+/// plus a message shown as the suggested activity during that break.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Webhook {
@@ -56,8 +60,14 @@ impl Config {
         if other.break_secs.is_some() {
             self.break_secs = other.break_secs;
         }
+        if other.condition_only.is_some() {
+            self.condition_only = other.condition_only;
+        }
         if other.message_cmd.is_some() {
             self.message_cmd = other.message_cmd;
+        }
+        if other.reduced_motion.is_some() {
+            self.reduced_motion = other.reduced_motion;
         }
         if other.escape_key.is_some() {
             self.escape_key = other.escape_key;
@@ -136,10 +146,9 @@ pub fn save_config(path: &Path, cfg: &Config) -> Result<(), Box<dyn Error>> {
                 .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
         }
     }
-    let body = toml::to_string_pretty(cfg)
-        .map_err(|e| format!("failed to serialize config: {e}"))?;
-    std::fs::write(path, body)
-        .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+    let body =
+        toml::to_string_pretty(cfg).map_err(|e| format!("failed to serialize config: {e}"))?;
+    std::fs::write(path, body).map_err(|e| format!("failed to write {}: {e}", path.display()))?;
     Ok(())
 }
 
@@ -181,11 +190,15 @@ mod tests {
         };
         let b = Config {
             break_secs: Some(600),
+            condition_only: Some(true),
+            reduced_motion: Some(true),
             ..Default::default()
         };
         a.merge(b);
         assert_eq!(a.break_secs, Some(600));
         assert_eq!(a.activity_secs, Some(1800));
+        assert_eq!(a.condition_only, Some(true));
+        assert_eq!(a.reduced_motion, Some(true));
     }
 
     #[test]

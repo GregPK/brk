@@ -18,6 +18,8 @@ pub struct Snapshot {
     pub idle_secs: u32,
     pub idle_reset_secs: u32,
     pub break_secs: u32,
+    #[serde(default = "default_true")]
+    pub break_timer: bool,
     pub break_started: Option<u64>,
     pub message: Option<String>,
     pub webhook_url: Option<String>,
@@ -44,6 +46,7 @@ impl Snapshot {
             idle_secs,
             idle_reset_secs,
             break_secs,
+            break_timer: true,
             break_started: None,
             message: None,
             webhook_url: None,
@@ -51,11 +54,17 @@ impl Snapshot {
         }
     }
 
-    pub fn start_break(&mut self, message: Option<String>, webhook_url: Option<String>) {
+    pub fn start_break(
+        &mut self,
+        message: Option<String>,
+        webhook_url: Option<String>,
+        break_timer: bool,
+    ) {
         self.phase = "break".into();
         self.break_started = Some(now_secs());
         self.message = message;
         self.webhook_url = webhook_url;
+        self.break_timer = break_timer;
         self.updated_at = now_secs();
     }
 }
@@ -105,10 +114,14 @@ pub fn print() -> Result<(), Box<dyn Error>> {
     println!("running: yes (pid {})", snapshot.pid);
     println!("state: {}", snapshot.phase);
     if snapshot.phase == "break" {
-        let elapsed =
-            now_secs().saturating_sub(snapshot.break_started.unwrap_or(snapshot.updated_at));
-        let remaining = u64::from(snapshot.break_secs).saturating_sub(elapsed);
-        println!("break remaining: {}", format_duration(remaining));
+        if snapshot.break_timer {
+            let elapsed =
+                now_secs().saturating_sub(snapshot.break_started.unwrap_or(snapshot.updated_at));
+            let remaining = u64::from(snapshot.break_secs).saturating_sub(elapsed);
+            println!("break remaining: {}", format_duration(remaining));
+        } else {
+            println!("break remaining: waiting for condition");
+        }
         if let Some(message) = snapshot.message.as_deref() {
             println!("message: {message}");
         }
@@ -170,6 +183,10 @@ fn process_exists(pid: u32) -> bool {
     PathBuf::from(format!("/proc/{pid}")).exists()
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -202,5 +219,21 @@ mod tests {
         let snapshot = Snapshot::monitoring(20, 100, 2, 60, 30);
         let encoded = toml::to_string(&snapshot).unwrap();
         assert_eq!(toml::from_str::<Snapshot>(&encoded).unwrap(), snapshot);
+    }
+
+    #[test]
+    fn old_snapshot_defaults_to_a_timed_break() {
+        let encoded = r#"
+pid = 1
+phase = "break"
+active-secs = 0
+activity-secs = 100
+idle-secs = 0
+idle-reset-secs = 30
+break-secs = 30
+updated-at = 1
+"#;
+        let snapshot: Snapshot = toml::from_str(encoded).unwrap();
+        assert!(snapshot.break_timer);
     }
 }
