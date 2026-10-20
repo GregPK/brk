@@ -378,19 +378,52 @@ fn wrapped_height(text: &str, width: u16) -> u16 {
         return 0;
     }
     let width = usize::from(width.max(1));
-    let mut lines = 1usize;
-    let mut current = 0usize;
+    text.split('\n')
+        .map(|paragraph| wrapped_paragraph_height(paragraph, width))
+        .sum::<usize>()
+        .try_into()
+        .unwrap_or(u16::MAX)
+}
+
+fn wrapped_paragraph_height(text: &str, width: usize) -> usize {
+    let mut completed_lines = 0usize;
+    let mut current_width = 0usize;
+
     for word in text.split_whitespace() {
-        let word_width = word.chars().count();
-        let needed = word_width + usize::from(current > 0);
-        if current > 0 && current + needed > width {
-            lines += 1;
-            current = word_width;
-        } else {
-            current += needed;
+        let word_width = Line::from(word).width();
+        if word_width <= width {
+            let separator = usize::from(current_width > 0);
+            if current_width + separator + word_width <= width {
+                current_width += separator + word_width;
+            } else {
+                completed_lines += 1;
+                current_width = word_width;
+            }
+            continue;
+        }
+
+        if current_width > 0 {
+            completed_lines += 1;
+            current_width = 0;
+        }
+        for character in word.chars() {
+            let character_width = Line::from(character.to_string()).width();
+            if character_width > width {
+                if current_width > 0 {
+                    completed_lines += 1;
+                    current_width = 0;
+                }
+                completed_lines += 1;
+            } else if current_width + character_width > width {
+                completed_lines += 1;
+                current_width = character_width;
+            } else {
+                current_width += character_width;
+            }
         }
     }
-    lines.min(3) as u16
+
+    completed_lines + usize::from(current_width > 0 || text.trim().is_empty())
 }
 
 fn render_big(value: &str) -> [String; 5] {
@@ -468,6 +501,12 @@ mod tests {
         );
         assert_eq!(line.spans.len(), 3);
         assert_eq!(line.spans[1].content, "go outside");
+    }
+
+    #[test]
+    fn wrapped_height_counts_all_rows_for_long_words() {
+        assert_eq!(wrapped_height("abcdefghijklmnopqrstuvwxyz", 8), 4);
+        assert_eq!(wrapped_height("one two three four five six", 8), 4);
     }
 
     #[test]
