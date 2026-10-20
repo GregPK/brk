@@ -36,6 +36,9 @@ pub struct BreakSpec<'a> {
     pub webhook: Option<&'a Webhook>,
     pub webhook_port: u16,
     pub webhook_bind: &'a str,
+    /// Publish the effective break mode after listener setup has succeeded or
+    /// fallen back. Arguments are `(timer_active, webhook_active)`.
+    pub on_started: &'a dyn Fn(bool, bool) -> Result<(), Box<dyn Error>>,
 }
 
 /// One windowing-system backend: idle sensing plus break presentation and

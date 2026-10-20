@@ -36,6 +36,7 @@ pub(crate) struct BreakContext<'a> {
     pub webhook: Option<&'a Webhook>,
     pub webhook_port: u16,
     pub webhook_bind: &'a str,
+    pub on_started: &'a dyn Fn(bool, bool) -> Result<(), Box<dyn Error>>,
 }
 
 pub(crate) fn run_break(ctx: BreakContext<'_>) -> Result<(), Box<dyn Error>> {
@@ -79,6 +80,7 @@ pub(crate) fn run_break(ctx: BreakContext<'_>) -> Result<(), Box<dyn Error>> {
         (None, None, None)
     };
     let timer_active = timer_is_active(ctx.show_timer, active_webhook.is_some());
+    (ctx.on_started)(timer_active, active_webhook.is_some())?;
 
     let self_path = std::env::current_exe()?;
     let mut cmd = Command::new("xterm");

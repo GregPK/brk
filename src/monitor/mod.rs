@@ -241,7 +241,7 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
         sleep(Duration::from_secs(1));
         let idle_ms = backend.idle_ms()?;
         let tick = counter.tick(idle_ms, settings.idle_reset_secs);
-        let mut snapshot = Snapshot::monitoring(
+        let snapshot = Snapshot::monitoring(
             counter.active_secs(),
             settings.activity_secs,
             idle_ms / 1000,
@@ -324,18 +324,22 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
                     settings.break_secs
                 );
             }
+            let selected_message = selected.as_ref().map(|webhook| webhook.message.clone());
             let webhook_url = selected.as_ref().map(|_| {
                 format!(
                     "http://{}:{}/",
                     settings.webhook.bind, settings.webhook.port
                 )
             });
-            snapshot.start_break(
-                selected.as_ref().map(|webhook| webhook.message.clone()),
-                webhook_url,
-                show_timer,
-            );
-            status.publish(&snapshot)?;
+            let publish_break_status = |timer_active: bool, webhook_active: bool| {
+                status.publish(&effective_break_snapshot(
+                    &snapshot,
+                    selected_message.as_ref(),
+                    webhook_url.as_ref(),
+                    timer_active,
+                    webhook_active,
+                ))
+            };
             backend.run_break(&BreakSpec {
                 duration: Duration::from_secs(u64::from(settings.break_secs)),
                 show_timer,
@@ -344,6 +348,7 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
                 webhook: selected.as_ref(),
                 webhook_port: settings.webhook.port,
                 webhook_bind: &settings.webhook.bind,
+                on_started: &publish_break_status,
             })?;
             counter.reset();
             status.publish(&Snapshot::monitoring(
@@ -355,6 +360,22 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
             ))?;
         }
     }
+}
+
+fn effective_break_snapshot(
+    monitoring_snapshot: &Snapshot,
+    selected_message: Option<&String>,
+    webhook_url: Option<&String>,
+    timer_active: bool,
+    webhook_active: bool,
+) -> Snapshot {
+    let mut snapshot = monitoring_snapshot.clone();
+    snapshot.start_break(
+        selected_message.filter(|_| webhook_active).cloned(),
+        webhook_url.filter(|_| webhook_active).cloned(),
+        timer_active,
+    );
+    snapshot
 }
 
 fn should_show_timer(condition_only: bool, webhook: Option<&Webhook>) -> bool {
@@ -384,5 +405,19 @@ mod tests {
         assert!(should_show_timer(true, Some(&separators_only)));
         assert!(should_show_timer(true, None));
         assert!(should_show_timer(false, Some(&visible)));
+    }
+
+    #[test]
+    fn listener_failure_publishes_timer_fallback() {
+        let monitoring = Snapshot::monitoring(10, 100, 0, 30, 60);
+        let message = "Shoulder physio".to_string();
+        let url = "http://127.0.0.1:8765/".to_string();
+        let snapshot =
+            effective_break_snapshot(&monitoring, Some(&message), Some(&url), true, false);
+
+        assert!(snapshot.break_timer);
+        assert_eq!(snapshot.phase, "break");
+        assert_eq!(snapshot.message, None);
+        assert_eq!(snapshot.webhook_url, None);
     }
 }

@@ -93,6 +93,7 @@ impl Backend for X11Backend {
             webhook: spec.webhook,
             webhook_port: spec.webhook_port,
             webhook_bind: spec.webhook_bind,
+            on_started: spec.on_started,
         })
     }
 
