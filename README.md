@@ -12,9 +12,10 @@ brk monitor \
 ```
 
 After 30 min of continuous keyboard/mouse activity, brk takes over the
-screen, picks one webhook at random, and shows its message under a 5-min
-countdown. POSTing the matching payload to `http://127.0.0.1:8765/` ends
-the break immediately:
+screen, picks one webhook at random, humanizes its payload as the highlighted
+break-ending condition, and shows its message as a suggested activity under a
+5-min countdown. POSTing the matching payload to
+`http://127.0.0.1:8765/` ends the break immediately:
 
 ```
 curl --data-binary 'drink-water' http://127.0.0.1:8765/   # break ends
@@ -29,7 +30,7 @@ minutes of forced waiting.
 Without any `--webhook`, brk runs as a plain timer-based forced break with
 the usual extras (blackout windows, dynamic message sources, an escape
 key — see below). 5 min of idle resets the activity counter; any
-key/click during a break flashes a hint.
+key/click during a break briefly accents the locked-input indicator.
 
 ## Build
 
@@ -73,11 +74,13 @@ brk monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
 | `--idle-reset-secs` | =break-secs | inactivity that resets the activity counter (defaults to the break length) |
 | `--activity-secs`   | 1800    | continuous activity that triggers a break    |
 | `--break-secs`      | 300     | length of the break                          |
-| `--message-cmd CMD` | *unset* | shell command whose first stdout line is shown in big letters below the timer |
+| `--condition-only` | false | for webhook breaks, wait for completion without showing a timer; safely falls back to the timer if no usable condition is available |
+| `--message-cmd CMD` | *unset* | shell command whose first stdout line is shown as an optional suggested activity |
+| `--reduced-motion` | false | disable sunset shimmer, star twinkle, and sun pulsing; slow the condition spinner |
 | `--escape-key KEY`  | F9      | key that ends any break immediately (fallback/dev hatch); `none` to disable |
 | `--blackout WINDOWS`| *none*  | local-time `HH:MM-HH:MM` windows (comma-separated, repeatable) where breaks are suppressed |
 | `--blackout-cmd CMD`| *unset* | shell command run at each break decision; non-zero exit suppresses the break |
-| `--webhook 'P:M'`   | *none*  | webhook entry — payload `P` paired with message `M`. Repeatable; one is picked at random per break |
+| `--webhook 'P:M'`   | *none*  | webhook entry — payload `P` becomes the end condition; message `M` becomes the suggested activity. Repeatable; one is picked at random per break |
 | `--webhook-cmd CMD` | *unset* | shell command that produces webhooks dynamically (one `payload: message` per line on stdout) |
 | `--webhook-port N`  | 8765    | port for the webhook HTTP listener |
 | `--webhook-bind IP` | 127.0.0.1 | listener address; use `0.0.0.0` for trusted-LAN access |
@@ -86,16 +89,17 @@ brk monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
 | `--save-config-snapshot NAME` | — | write the *effective* config (loaded file + CLI overrides) and exit; refuses to overwrite |
 
 The `countdown` subcommand is what `brk` re-executes inside `xterm`; you
-don't normally invoke it by hand.
+don't normally invoke it by hand. The screen respects the standard `NO_COLOR`
+environment variable; unset it to use the lime/gray palette.
 
 ### Webhook completion (the headline feature)
 
 A break can be ended by an external HTTP POST. Each webhook entry pairs a
-plaintext **payload** with a **message**. When a break is due, `brk` picks
-one webhook at random, shows its message instead of the `--message-cmd`
-output, and listens on `http://127.0.0.1:<port>/` for a POST whose body
-matches *that* webhook's payload. Matching → break ends; other payloads →
-200 with body `ignored`.
+plaintext **payload** with a **message**. The payload is humanized for the
+“Break will end when you …” condition (`go-outside` → `go outside`); the
+message is rendered separately as “Consider doing: …”. `brk` listens on
+`http://127.0.0.1:<port>/` for a POST whose body matches the original payload.
+Matching → break ends; other payloads → 200 with body `ignored`.
 
 ```
 brk monitor \
@@ -146,21 +150,31 @@ list for that break. On cmd failure or empty/all-malformed output, `brk`
 logs a warning and falls back to the static list (timer-only if neither
 yields any).
 
-When a webhook is active for a break, the selected webhook's message replaces
-whatever `--message-cmd` would have produced, and the SPACE refresh is a
-no-op because the message is static for the duration of the break. The timer
-and `--escape-key` still end the break the usual way.
+When a webhook and `--message-cmd` are both active, a non-empty webhook message
+wins as the suggested activity. `--message-cmd` is used only when the webhook
+message is blank, or when there is no webhook. SPACE refreshes command-sourced
+activities; webhook activities remain fixed for that break. The timer and
+`--escape-key` still end the break normally unless `--condition-only` is set.
+
+With `--condition-only`, a usable webhook is the only normal completion path;
+the configured escape key remains available. If no webhook is selected or the
+listener cannot bind, brk keeps the configured timer so a configuration failure
+cannot leave an indefinite lock.
+
+```
+brk monitor --condition-only --webhook 'exercise:Shoulder physio'
+```
 
 The HTTP listener binds to **127.0.0.1 by default**. Set `--webhook-bind
 0.0.0.0` only when trusted-LAN devices need access. There is no auth; the
 matching payload is the security model. The listener exists only during a break.
 
-### Showing a message below the timer
+### Showing a suggested activity
 
 `--message-cmd` runs an arbitrary shell command at the start of each break
-and displays its first non-empty stdout line in cyan block letters under the
-countdown. If the flag is omitted, only the timer is shown. Long output is
-word-wrapped; non-letter/digit chars are rendered as spaces.
+and displays its first non-empty stdout line as “Consider doing: …” below the
+sunset or break condition. A non-empty webhook message takes precedence; long
+output is word-wrapped.
 
 ```
 brk monitor --message-cmd ',ni text 2> /dev/null'
@@ -175,7 +189,7 @@ in the unit file if your script lives in `~/bin`.
 
 **Manual refresh.** During a break, pressing **SPACE** re-runs `--message-cmd`
 and updates the displayed text — useful when your "current task" source changes
-mid-break. Other keys/clicks still trigger the "input blocked" flash as usual.
+mid-break. Other keys/clicks briefly accent the “input locked” footer as usual.
 Refreshes are rate-limited to once every 500 ms so holding the key doesn't
 spam the shell command. The new message materializes with a wave-pattern
 coalesce effect ([tachyonfx](https://github.com/ratatui/tachyonfx)).
@@ -184,7 +198,7 @@ coalesce effect ([tachyonfx](https://github.com/ratatui/tachyonfx)).
 immediately — an emergency exit and a convenience while developing/tuning.
 Accepts function keys (`F1`–`F12`) and common non-printing keys (`Escape`,
 `Pause`, `Home`, …); pass `none` to disable. When enabled and resolvable on
-your keymap, the key is named in the input-blocked message. Note that if your
+your keymap, the key is named in the footer. Note that if your
 window manager already grabs the chosen key it won't reach `brk` — pick
 another in that case.
 
@@ -293,7 +307,9 @@ error (catches typos):
 break-secs = 600
 activity-secs = 2700
 idle-reset-secs = 600      # optional; defaults to break-secs when absent
+condition-only = false
 message-cmd = ",ni text 2> /dev/null"
+reduced-motion = false
 escape-key = "F9"          # or "none" to disable
 blackout = ["09:30-10:00", "14:00-14:30"]
 blackout-cmd = '[ -z "$(pactl list source-outputs short)" ]'
@@ -334,13 +350,12 @@ brk monitor --idle-reset-secs 5 --activity-secs 20 --break-secs 5
    break should NOT trigger at the original 20-second mark.
 2. **Break triggers.** Keep typing/moving without pausing >5 s for 20 s
    straight. A fullscreen black `xterm` should appear with a centered
-   countdown.
+   countdown and animated sunset.
 3. **Input is blocked.** Open another window before triggering the break
    (e.g. Alt-Tab to a text editor). When the break fires, keystrokes/clicks
    should not reach that window.
-4. **Flash message.** Press any key during the break. The line
-   *"Input blocked — wait for the timer to finish."* should appear under the
-   timer and fade after ~1.5 s.
+4. **Input feedback.** Press any key during the break. The “input locked”
+   footer should turn lime briefly, then return to gray after ~1.5 s.
 5. **Crash recovery.** From a separate TTY, `pkill -9 brk` during a break.
    Input should return immediately (X auto-releases grabs when the grabbing
    client disconnects).
@@ -392,14 +407,16 @@ overlay)" — which confirms the connection and idle path are working.
 
 ```
 src/
-├── main.rs       # subcommand dispatch
-├── monitor.rs    # idle polling, state machine, break orchestration
-├── grab.rs       # X11 keyboard+pointer grab with RAII release
-└── countdown.rs  # in-xterm countdown UI + FIFO flash reader
+├── main.rs             # subcommand dispatch
+├── monitor/            # idle state machine and per-break orchestration
+├── backend/            # X11 and experimental Wayland integrations
+├── grab.rs             # X11 keyboard+pointer grab with RAII release
+└── countdown/          # Ratatui event loop, state, render, scene, animation, theme
 ```
 
 ## TODO
 
+- [ ] Decide whether the break-screen header needs a byline, and what it should say.
 - [x] Port the countdown UI to [ratatui](https://github.com/ratatui/ratatui) —
       start by just adopting the layout/constraint pattern (no widget rewrite yet).
 - [x] Manual refresh: re-run `--message-cmd` on demand during a break
