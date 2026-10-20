@@ -24,7 +24,8 @@ pub fn grab_all<C: Connection>(conn: &C, root: Window) -> Result<GrabGuard<'_, C
         return Err(format!("grab_keyboard failed: {:?}", kb.status).into());
     }
 
-    let event_mask = EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION;
+    let event_mask =
+        EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION;
     let pt = conn
         .grab_pointer(
             false,

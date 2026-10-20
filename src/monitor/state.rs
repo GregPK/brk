@@ -110,7 +110,10 @@ mod tests {
         c.tick(70_000, 60); // continued idle (no log)
         c.tick(100, 60); // resume activity → announced_idle cleared
         let t = c.tick(70_000, 60);
-        assert!(t.log_idle_reset, "after fresh activity, idle should log again");
+        assert!(
+            t.log_idle_reset,
+            "after fresh activity, idle should log again"
+        );
     }
 
     #[test]

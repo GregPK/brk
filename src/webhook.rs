@@ -11,7 +11,8 @@ use crate::config::Webhook;
 
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_PAYLOAD_LEN: usize = 256;
-const OK_RESP: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nmatched\n";
+const OK_RESP: &[u8] =
+    b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nmatched\n";
 const IGNORED_RESP: &[u8] =
     b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nignored\n";
 const BAD_RESP: &[u8] =
@@ -76,7 +77,10 @@ fn run_listener(listener: TcpListener, expected: String, tx: Sender<()>, stop: A
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _)) => {
-                if matches!(handle_request(stream, &expected_trimmed), HandleResult::Match) {
+                if matches!(
+                    handle_request(stream, &expected_trimmed),
+                    HandleResult::Match
+                ) {
                     let _ = tx.send(());
                 }
             }
@@ -358,10 +362,7 @@ mod tests {
 
     #[test]
     fn run_cmd_parses_multiline_stdout() {
-        let webhooks = run_cmd(
-            "printf 'drink:Drink water\\nstand:Stand up\\n'",
-        )
-        .unwrap();
+        let webhooks = run_cmd("printf 'drink:Drink water\\nstand:Stand up\\n'").unwrap();
         assert_eq!(webhooks.len(), 2);
         assert_eq!(webhooks[0].payload, "drink");
         assert_eq!(webhooks[0].message, "Drink water");

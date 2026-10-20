@@ -87,7 +87,10 @@ mod tests {
     #[test]
     fn first_line_or_empty_finds_first_non_blank() {
         assert_eq!(first_line_or_empty("printf 'hello\\nworld'"), "hello");
-        assert_eq!(first_line_or_empty("printf '\\n\\n  trimmed  \\n'"), "trimmed");
+        assert_eq!(
+            first_line_or_empty("printf '\\n\\n  trimmed  \\n'"),
+            "trimmed"
+        );
         assert_eq!(first_line_or_empty("exit 1"), "");
         assert_eq!(first_line_or_empty("printf ''"), "");
     }
