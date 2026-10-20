@@ -23,3 +23,39 @@ impl Default for BreakTheme {
         }
     }
 }
+
+impl BreakTheme {
+    pub fn from_env() -> Self {
+        let no_color = std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
+        if no_color {
+            Self::monochrome()
+        } else {
+            Self::default()
+        }
+    }
+
+    fn monochrome() -> Self {
+        Self {
+            accent: Color::Reset,
+            accent_muted: Color::Reset,
+            text: Color::Reset,
+            dim: Color::Reset,
+            background: Color::Reset,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monochrome_theme_emits_no_colors() {
+        let theme = BreakTheme::monochrome();
+        assert_eq!(theme.accent, Color::Reset);
+        assert_eq!(theme.accent_muted, Color::Reset);
+        assert_eq!(theme.text, Color::Reset);
+        assert_eq!(theme.dim, Color::Reset);
+        assert_eq!(theme.background, Color::Reset);
+    }
+}

@@ -141,7 +141,7 @@ pub fn run(args: CountdownCli) -> Result<(), Box<dyn Error>> {
         escape_key: args.escape_key.filter(|key| !key.trim().is_empty()),
         flash: false,
     };
-    let theme = BreakTheme::default();
+    let theme = BreakTheme::from_env();
     let mut ambient = AmbientState::default();
 
     let mut fifo: File = OpenOptions::new()
