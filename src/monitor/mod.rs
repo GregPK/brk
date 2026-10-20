@@ -358,7 +358,9 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
 }
 
 fn should_show_timer(condition_only: bool, webhook: Option<&Webhook>) -> bool {
-    !condition_only || webhook.is_none_or(|webhook| webhook.payload.trim().is_empty())
+    !condition_only
+        || webhook
+            .is_none_or(|webhook| !crate::countdown::has_displayable_condition(&webhook.payload))
 }
 
 #[cfg(test)]
@@ -376,8 +378,10 @@ mod tests {
     fn condition_only_requires_a_displayable_payload() {
         let visible = webhook("go-outside");
         let blank = webhook("   ");
+        let separators_only = webhook("_-_ ");
         assert!(!should_show_timer(true, Some(&visible)));
         assert!(should_show_timer(true, Some(&blank)));
+        assert!(should_show_timer(true, Some(&separators_only)));
         assert!(should_show_timer(true, None));
         assert!(should_show_timer(false, Some(&visible)));
     }

@@ -80,6 +80,10 @@ const FLASH_DURATION: Duration = Duration::from_millis(1500);
 const REFRESH_EFFECT_MS: u32 = 1200;
 const AMBIENT_TICK: Duration = Duration::from_millis(200);
 
+pub(crate) fn has_displayable_condition(payload: &str) -> bool {
+    ConditionLine::from_payload(payload).is_some()
+}
+
 struct TerminalModeGuard;
 
 impl TerminalModeGuard {
