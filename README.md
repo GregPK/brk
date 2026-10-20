@@ -53,6 +53,15 @@ Inspect the running monitor's current phase and progress from another shell:
 brk status
 ```
 
+Start a break immediately using the running monitor's current configuration:
+
+```
+brk break
+```
+
+Manual breaks use the same duration, message/webhook selection, and cleanup as
+scheduled breaks. They intentionally bypass blackout windows and commands.
+
 Custom timings (useful for verifying behavior without waiting 30 minutes):
 
 ```

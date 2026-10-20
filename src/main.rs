@@ -1,6 +1,7 @@
 mod backend;
 mod cmd;
 mod config;
+mod control;
 mod countdown;
 mod grab;
 mod ipc;
@@ -29,6 +30,8 @@ enum Command {
     Countdown(countdown::CountdownCli),
     /// Show progress and state from the running monitor.
     Status,
+    /// Ask the running monitor to start a break now.
+    Break,
 }
 
 fn main() -> ExitCode {
@@ -37,6 +40,7 @@ fn main() -> ExitCode {
         Command::Monitor(args) => monitor::run(args),
         Command::Countdown(args) => countdown::run(args),
         Command::Status => status::print(),
+        Command::Break => control::request_break(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

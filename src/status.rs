@@ -100,16 +100,7 @@ impl Drop for Publisher {
 }
 
 pub fn print() -> Result<(), Box<dyn Error>> {
-    let path = status_path();
-    let snapshot =
-        read_snapshot(&path).map_err(|_| "monitor is not running (no readable runtime status)")?;
-    if !process_exists(snapshot.pid) {
-        return Err(format!(
-            "monitor is not running (stale status for PID {})",
-            snapshot.pid
-        )
-        .into());
-    }
+    let snapshot = running_snapshot()?;
 
     println!("running: yes (pid {})", snapshot.pid);
     println!("state: {}", snapshot.phase);
@@ -146,13 +137,29 @@ pub fn print() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn status_path() -> PathBuf {
-    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir).join("brk").join("status.toml");
+pub(crate) fn running_snapshot() -> Result<Snapshot, Box<dyn Error>> {
+    let path = status_path();
+    let snapshot =
+        read_snapshot(&path).map_err(|_| "monitor is not running (no readable runtime status)")?;
+    if !process_exists(snapshot.pid) {
+        return Err(format!(
+            "monitor is not running (stale status for PID {})",
+            snapshot.pid
+        )
+        .into());
     }
-    std::env::temp_dir()
-        .join(format!("brk-{}", unsafe { libc::geteuid() }))
-        .join("status.toml")
+    Ok(snapshot)
+}
+
+pub(crate) fn runtime_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir).join("brk");
+    }
+    std::env::temp_dir().join(format!("brk-{}", unsafe { libc::geteuid() }))
+}
+
+fn status_path() -> PathBuf {
+    runtime_dir().join("status.toml")
 }
 
 fn read_snapshot(path: &PathBuf) -> Result<Snapshot, Box<dyn Error>> {

@@ -9,6 +9,7 @@ use clap::Args;
 
 use crate::backend::{self, BreakSpec};
 use crate::config::{self, Config, Webhook};
+use crate::control;
 use crate::settings::Settings;
 use crate::status::{Publisher, Snapshot};
 use crate::webhook;
@@ -231,17 +232,24 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
             eprintln!("brk: idle threshold reached, activity counter reset");
         }
 
-        if counter.should_break(settings.activity_secs) {
-            let by_window =
-                blackout::in_blackout(&settings.blackout.windows, blackout::current_local_minutes());
-            let by_cmd = !by_window && blackout::cmd_says_blackout(&settings.blackout.cmd);
+        let manual_break = control::take_break_request()?;
+        if manual_break || counter.should_break(settings.activity_secs) {
+            let by_window = !manual_break
+                && blackout::in_blackout(
+                    &settings.blackout.windows,
+                    blackout::current_local_minutes(),
+                );
+            let by_cmd =
+                !manual_break && !by_window && blackout::cmd_says_blackout(&settings.blackout.cmd);
             if by_window || by_cmd {
                 let reason = if by_window {
                     "time window"
                 } else {
                     "--blackout-cmd returned non-zero"
                 };
-                eprintln!("brk: activity threshold reached, but in blackout ({reason}); skipping break");
+                eprintln!(
+                    "brk: activity threshold reached, but in blackout ({reason}); skipping break"
+                );
                 counter.reset();
                 status.publish(&Snapshot::monitoring(
                     0,
@@ -278,10 +286,17 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
                 Some(candidates[webhook::pick_index(candidates.len())].clone())
             };
 
-            eprintln!(
-                "brk: activity threshold reached, starting {}s break",
-                settings.break_secs
-            );
+            if manual_break {
+                eprintln!(
+                    "brk: manual break requested, starting {}s break",
+                    settings.break_secs
+                );
+            } else {
+                eprintln!(
+                    "brk: activity threshold reached, starting {}s break",
+                    settings.break_secs
+                );
+            }
             let webhook_url = selected.as_ref().map(|_| {
                 format!(
                     "http://{}:{}/",
