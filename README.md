@@ -169,6 +169,76 @@ The HTTP listener binds to **127.0.0.1 by default**. Set `--webhook-bind
 0.0.0.0` only when trusted-LAN devices need access. There is no auth; the
 matching payload is the security model. The listener exists only during a break.
 
+### Daily “buy-in” break
+
+A buy-in is an ordinary condition-only break requested at the beginning of the
+day. It uses the running monitor's normal webhook selection, suggested activity,
+input grabbing, status publication, and cleanup. There is no separate buy-in
+configuration to keep in sync.
+
+First make every webhook-backed break untimed in `config.toml`:
+
+```toml
+condition-only = true
+
+# Optional: require webhook completion instead of retaining the emergency exit.
+# escape-key = "none"
+```
+
+Configure `[[webhooks]]` or `webhook-cmd` normally. With `condition-only = true`,
+a break that has a usable webhook stays open until its matching payload arrives.
+If no usable webhook is available or the listener cannot bind, brk deliberately
+falls back to `break-secs` rather than risk an indefinite lock. The configured
+escape key also remains an exit path unless it is disabled.
+
+`brk break` already requests a break using that configuration. To request one
+every day at 08:00, create `~/.config/systemd/user/brk-buy-in.service`:
+
+```ini
+[Unit]
+Description=Start the daily brk buy-in
+Requires=brk.service
+After=brk.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/brk break
+# Covers the short startup race when a missed timer starts brk at login.
+Restart=on-failure
+RestartSec=2s
+```
+
+Then create `~/.config/systemd/user/brk-buy-in.timer`:
+
+```ini
+[Unit]
+Description=Start the brk buy-in at the beginning of the day
+
+[Timer]
+OnCalendar=*-*-* 08:00:00
+Persistent=true
+Unit=brk-buy-in.service
+
+[Install]
+WantedBy=timers.target
+```
+
+Enable the timer and inspect its next run:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now brk-buy-in.timer
+systemctl --user list-timers brk-buy-in.timer
+```
+
+`Persistent=true` requests the buy-in after the next login or wake if 08:00 was
+missed. Change `OnCalendar` to define the start of your day. Test the setup
+without waiting by running `systemctl --user start brk-buy-in.service`.
+
+The request is idempotent when a break is active or already queued. Like any
+manual `brk break`, a buy-in bypasses blackout windows and `blackout-cmd`; these
+normally protect automatically scheduled breaks, not an explicit request.
+
 ### Showing a suggested activity
 
 `--message-cmd` runs an arbitrary shell command at the start of each break
