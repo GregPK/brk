@@ -1,6 +1,7 @@
 //! Monitor: parses CLI, loads config, drives the idle/activity state
 //! machine, and dispatches each break to [`break_run::run_break`].
 
+use std::cell::RefCell;
 use std::error::Error;
 use std::thread::sleep;
 use std::time::Duration;
@@ -331,14 +332,27 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
                     settings.webhook.bind, settings.webhook.port
                 )
             });
-            let publish_break_status = |timer_active: bool, webhook_active: bool| {
-                status.publish(&effective_break_snapshot(
-                    &snapshot,
-                    selected_message.as_ref(),
-                    webhook_url.as_ref(),
-                    timer_active,
-                    webhook_active,
-                ))
+            let break_status = RefCell::new(None);
+            let publish_break_status =
+                |timer_active: bool, webhook_active: bool| -> Result<(), Box<dyn Error>> {
+                    let snapshot = effective_break_snapshot(
+                        &snapshot,
+                        selected_message.as_ref(),
+                        webhook_url.as_ref(),
+                        timer_active,
+                        webhook_active,
+                    );
+                    status.publish(&snapshot)?;
+                    *break_status.borrow_mut() = Some(snapshot);
+                    Ok(())
+                };
+            let publish_break_progress = |percent: u8| -> Result<(), Box<dyn Error>> {
+                let mut status_snapshot = break_status.borrow_mut();
+                let snapshot = status_snapshot
+                    .as_mut()
+                    .ok_or("received webhook progress before the break started")?;
+                snapshot.update_webhook_progress(percent);
+                status.publish(snapshot)
             };
             backend.run_break(&BreakSpec {
                 duration: Duration::from_secs(u64::from(settings.break_secs)),
@@ -349,6 +363,7 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
                 webhook_port: settings.webhook.port,
                 webhook_bind: &settings.webhook.bind,
                 on_started: &publish_break_status,
+                on_progress: &publish_break_progress,
             })?;
             counter.reset();
             status.publish(&Snapshot::monitoring(

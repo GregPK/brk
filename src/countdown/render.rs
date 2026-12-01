@@ -18,6 +18,7 @@ enum Section {
     TimerSubtext,
     Scene,
     Condition,
+    Progress,
     Activity,
 }
 
@@ -70,15 +71,17 @@ pub fn render_break_screen(
         .as_ref()
         .map(|line| wrapped_height(&line.text, text_width))
         .unwrap_or(0);
+    let progress_height = u16::from(state.webhook_progress.is_some());
 
     let mut sections = Vec::new();
     if timer_height > 0 {
         sections.push((Section::Timer { big: timer_big }, timer_height));
     }
 
-    let mandatory_height = timer_height + condition_height + activity_height;
+    let mandatory_height = timer_height + condition_height + progress_height + activity_height;
     let mandatory_count = usize::from(timer_height > 0)
         + usize::from(condition_height > 0)
+        + usize::from(progress_height > 0)
         + usize::from(activity_height > 0);
     let show_subtext = timer_big
         && body_area.height
@@ -103,6 +106,9 @@ pub fn render_break_screen(
     }
     if condition_height > 0 {
         sections.push((Section::Condition, condition_height));
+    }
+    if progress_height > 0 {
+        sections.push((Section::Progress, progress_height));
     }
     if activity_height > 0 {
         sections.push((Section::Activity, activity_height));
@@ -130,6 +136,7 @@ pub fn render_break_screen(
             Section::TimerSubtext => render_timer_subtext(frame, target, theme),
             Section::Scene => render_scene(frame, target, ambient, theme),
             Section::Condition => render_condition(frame, target, state, ambient, theme),
+            Section::Progress => render_progress(frame, target, state, theme),
             Section::Activity => {
                 render_activity(frame, target, state, theme);
                 activity_area = Some(target);
@@ -146,8 +153,9 @@ pub fn render_break_screen(
 
 fn render_tiny(frame: &mut Frame, area: Rect, state: &BreakScreenState, theme: &BreakTheme) {
     let text = state
-        .timer
-        .map(format_duration)
+        .webhook_progress
+        .map(|percent| format!("{percent}%"))
+        .or_else(|| state.timer.map(format_duration))
         .or_else(|| {
             state
                 .escape_key
@@ -281,6 +289,41 @@ fn render_activity(frame: &mut Frame, area: Rect, state: &BreakScreenState, them
         Paragraph::new(line)
             .alignment(Alignment::Center)
             .wrap(Wrap { trim: true })
+            .style(Style::default().bg(theme.background)),
+        area,
+    );
+}
+
+fn render_progress(frame: &mut Frame, area: Rect, state: &BreakScreenState, theme: &BreakTheme) {
+    let Some(percent) = state.webhook_progress else {
+        return;
+    };
+    let percent = percent.min(100);
+    let label = format!("{percent}%");
+    let bar_width = area.width.saturating_sub(label.len() as u16 + 3).min(40);
+    let filled = usize::from(bar_width) * usize::from(percent) / 100;
+    let empty = usize::from(bar_width).saturating_sub(filled);
+    let mut spans = Vec::new();
+    if bar_width >= 4 {
+        spans.push(Span::styled(
+            "█".repeat(filled),
+            Style::default().fg(theme.accent),
+        ));
+        spans.push(Span::styled(
+            "░".repeat(empty),
+            Style::default().fg(theme.dim),
+        ));
+        spans.push(Span::raw("  "));
+    }
+    spans.push(Span::styled(
+        label,
+        Style::default()
+            .fg(theme.accent)
+            .add_modifier(Modifier::BOLD),
+    ));
+    frame.render_widget(
+        Paragraph::new(Line::from(spans))
+            .alignment(Alignment::Center)
             .style(Style::default().bg(theme.background)),
         area,
     );
@@ -453,6 +496,7 @@ mod tests {
         BreakScreenState {
             timer,
             condition: condition.then(|| ConditionLine::from_payload("go-outside").unwrap()),
+            webhook_progress: None,
             activity: activity.then(|| ActivityLine::from_suggestion("Shoulder physio").unwrap()),
             reduced_motion: false,
             input_locked: true,
@@ -538,6 +582,15 @@ mod tests {
         assert!(screen.contains("Break will end when you go outside."));
         assert!(screen.contains("Shoulder physio"));
         assert!(screen.contains("F9"));
+    }
+
+    #[test]
+    fn webhook_progress_renders_as_a_percentage() {
+        let mut state = test_state(None, true, true);
+        state.webhook_progress = Some(42);
+        let screen = render_text(120, 40, &state);
+        assert!(screen.contains("42%"));
+        assert!(screen.contains('█'));
     }
 
     #[test]

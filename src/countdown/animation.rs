@@ -48,6 +48,7 @@ mod tests {
         BreakScreenState {
             timer: Some(Duration::from_secs(10)),
             condition: None,
+            webhook_progress: None,
             activity: None,
             reduced_motion,
             input_locked: true,

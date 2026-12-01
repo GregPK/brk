@@ -37,6 +37,7 @@ pub(crate) struct BreakContext<'a> {
     pub webhook_port: u16,
     pub webhook_bind: &'a str,
     pub on_started: &'a dyn Fn(bool, bool) -> Result<(), Box<dyn Error>>,
+    pub on_progress: &'a dyn Fn(u8) -> Result<(), Box<dyn Error>>,
 }
 
 pub(crate) fn run_break(ctx: BreakContext<'_>) -> Result<(), Box<dyn Error>> {
@@ -175,36 +176,41 @@ pub(crate) fn run_break(ctx: BreakContext<'_>) -> Result<(), Box<dyn Error>> {
                 let (last, min_gap) = match event {
                     MonitorEvent::RefreshMessage => (&mut last_refresh, Duration::from_millis(500)),
                     MonitorEvent::Flash => (&mut last_flash, Duration::from_millis(100)),
+                    MonitorEvent::Progress(_) => continue,
                 };
                 if last.elapsed() < min_gap {
                     continue;
                 }
 
-                if fifo_writer.is_none() {
-                    fifo_writer = open_fifo_write(&fifo_path);
-                }
-                let mut clear_writer = false;
-                if let Some(writer) = fifo_writer.as_mut() {
-                    if writer.write_all(&[event.encode()]).is_err() {
-                        clear_writer = true;
-                    } else {
-                        let _ = writer.flush();
-                    }
-                }
-                if clear_writer {
-                    fifo_writer = None;
-                }
+                write_fifo_event(&mut fifo_writer, &fifo_path, event);
                 *last = Instant::now();
             }
             if escaped {
                 break;
             }
-            // Webhook completion: same exit gate as the escape key.
+            let mut webhook_complete = false;
             if let Some(receiver) = webhook_rx.as_ref() {
-                if receiver.try_recv().is_ok() {
-                    eprintln!("brk: webhook payload received, ending break early");
-                    break;
+                while let Ok(event) = receiver.try_recv() {
+                    match event {
+                        webhook::WebhookEvent::Progress(percent) => {
+                            eprintln!("brk: webhook progress received: {percent}%");
+                            write_fifo_event(
+                                &mut fifo_writer,
+                                &fifo_path,
+                                MonitorEvent::Progress(percent),
+                            );
+                            (ctx.on_progress)(percent)?;
+                        }
+                        webhook::WebhookEvent::Complete => {
+                            eprintln!("brk: webhook payload received, ending break early");
+                            webhook_complete = true;
+                            break;
+                        }
+                    }
                 }
+            }
+            if webhook_complete {
+                break;
             }
             sleep(Duration::from_millis(20));
         }
@@ -248,6 +254,18 @@ fn open_fifo_write(path: &Path) -> Option<fs::File> {
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
         .ok()
+}
+
+fn write_fifo_event(writer: &mut Option<fs::File>, path: &Path, event: MonitorEvent) {
+    if writer.is_none() {
+        *writer = open_fifo_write(path);
+    }
+    let failed = writer
+        .as_mut()
+        .is_some_and(|writer| event.write_to(writer).is_err() || writer.flush().is_err());
+    if failed {
+        *writer = None;
+    }
 }
 
 fn timer_is_active(show_timer: bool, webhook_listener_active: bool) -> bool {

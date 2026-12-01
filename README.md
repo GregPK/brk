@@ -129,6 +129,27 @@ curl --data-binary 'drink-water' http://127.0.0.1:8765/    # ends the break
 curl --data-binary 'wrong'        http://127.0.0.1:8765/   # ignored
 ```
 
+**Progress updates.** A matching webhook can report an absolute percentage or
+add to the current percentage. Either form keeps the break open and adds a
+progress bar to the break screen:
+
+```sh
+curl --data-binary 'stand-up' 'http://127.0.0.1:8765/?progress=20'
+curl --data-binary 'stand-up' 'http://127.0.0.1:8765/?progress_inc=10'
+curl --data-binary 'stand-up' 'http://127.0.0.1:8765/?progress=100'
+```
+
+`progress=N` sets the percentage, while `progress_inc=N` adds to the value
+already received during this break. Results from 0 through 99 update the
+display and return `progress`; reaching 100 completes the break and returns
+`matched`, just like posting the payload without a query parameter. Increments
+saturate at 100 and are intentionally non-idempotent: if an external system
+retries the same request, it is counted again.
+
+The body must still match the selected webhook payload. A mismatched body
+returns `ignored`; malformed, conflicting, or out-of-range progress parameters
+return HTTP 400. The latest percentage is also shown by `brk status`.
+
 **Dynamic webhooks via `--webhook-cmd`.** Mirrors `--message-cmd` /
 `--blackout-cmd`: `brk` runs the command at the start of each break and reads
 `payload: message` lines from its stdout (one per line, split on the first

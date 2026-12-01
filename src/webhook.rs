@@ -13,13 +13,22 @@ const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_PAYLOAD_LEN: usize = 256;
 const OK_RESP: &[u8] =
     b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nmatched\n";
+const PROGRESS_RESP: &[u8] =
+    b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nprogress\n";
 const IGNORED_RESP: &[u8] =
     b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nignored\n";
 const BAD_RESP: &[u8] =
     b"HTTP/1.1 400 Bad Request\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbad\n";
 
-/// HTTP listener that signals through an mpsc channel when a POST body
-/// matches the expected payload. Stopped at break end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebhookEvent {
+    Complete,
+    Progress(u8),
+}
+
+/// HTTP listener that reports completion and progress through an mpsc
+/// channel when a request body matches the expected payload. Stopped at break
+/// end.
 pub struct Listener {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
@@ -51,7 +60,7 @@ pub fn start_listener(
     bind: &str,
     port: u16,
     expected_payload: String,
-) -> io::Result<(Listener, Receiver<()>)> {
+) -> io::Result<(Listener, Receiver<WebhookEvent>)> {
     let tcp = TcpListener::bind((bind, port))?;
     let actual_port = tcp.local_addr()?.port();
     tcp.set_nonblocking(true)?;
@@ -72,16 +81,21 @@ pub fn start_listener(
     ))
 }
 
-fn run_listener(listener: TcpListener, expected: String, tx: Sender<()>, stop: Arc<AtomicBool>) {
+fn run_listener(
+    listener: TcpListener,
+    expected: String,
+    tx: Sender<WebhookEvent>,
+    stop: Arc<AtomicBool>,
+) {
     let expected_trimmed = expected.trim().to_string();
+    let mut progress = 0;
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _)) => {
-                if matches!(
-                    handle_request(stream, &expected_trimmed),
-                    HandleResult::Match
-                ) {
-                    let _ = tx.send(());
+                if let HandleResult::Event(event) =
+                    handle_request(stream, &expected_trimmed, &mut progress)
+                {
+                    let _ = tx.send(event);
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -96,33 +110,63 @@ fn run_listener(listener: TcpListener, expected: String, tx: Sender<()>, stop: A
 }
 
 enum HandleResult {
-    Match,
+    Event(WebhookEvent),
     NoMatch,
     Bad,
 }
 
-fn handle_request(mut stream: TcpStream, expected: &str) -> HandleResult {
+fn handle_request(mut stream: TcpStream, expected: &str, progress: &mut u8) -> HandleResult {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
 
-    let body = match read_request(&mut stream) {
-        Ok(b) => b,
+    let request = match read_request(&mut stream) {
+        Ok(request) => request,
         Err(_) => {
             let _ = stream.write_all(BAD_RESP);
             return HandleResult::Bad;
         }
     };
 
-    if body.trim() == expected {
-        let _ = stream.write_all(OK_RESP);
-        HandleResult::Match
-    } else {
+    if request.body.trim() != expected {
         let _ = stream.write_all(IGNORED_RESP);
-        HandleResult::NoMatch
+        return HandleResult::NoMatch;
+    }
+
+    let update = match requested_progress(&request.target) {
+        Ok(update) => update,
+        Err(()) => {
+            let _ = stream.write_all(BAD_RESP);
+            return HandleResult::Bad;
+        }
+    };
+
+    let Some(update) = update else {
+        let _ = stream.write_all(OK_RESP);
+        return HandleResult::Event(WebhookEvent::Complete);
+    };
+    *progress = match update {
+        ProgressUpdate::Set(percent) => percent,
+        ProgressUpdate::Increment(increment) => progress.saturating_add(increment).min(100),
+    };
+
+    match *progress {
+        100 => {
+            let _ = stream.write_all(OK_RESP);
+            HandleResult::Event(WebhookEvent::Complete)
+        }
+        percent => {
+            let _ = stream.write_all(PROGRESS_RESP);
+            HandleResult::Event(WebhookEvent::Progress(percent))
+        }
     }
 }
 
-fn read_request(stream: &mut TcpStream) -> Result<String, String> {
+struct HttpRequest {
+    target: String,
+    body: String,
+}
+
+fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
     let mut buf = Vec::with_capacity(1024);
     let mut tmp = [0u8; 1024];
 
@@ -143,6 +187,14 @@ fn read_request(stream: &mut TcpStream) -> Result<String, String> {
 
     let sep = find_subslice(&buf, b"\r\n\r\n").ok_or("no \\r\\n\\r\\n in request")?;
     let headers_str = std::str::from_utf8(&buf[..sep]).map_err(|_| "non-utf8 headers")?;
+    let request_line = headers_str.lines().next().ok_or("missing request line")?;
+    let mut request_parts = request_line.split_whitespace();
+    let _method = request_parts.next().ok_or("missing method")?;
+    let target = request_parts.next().ok_or("missing request target")?;
+    let _version = request_parts.next().ok_or("missing HTTP version")?;
+    if request_parts.next().is_some() {
+        return Err("malformed request line".to_string());
+    }
 
     // Find Content-Length (case-insensitive).
     let content_length: Option<usize> = headers_str.lines().find_map(|l| {
@@ -180,7 +232,48 @@ fn read_request(stream: &mut TcpStream) -> Result<String, String> {
         None => String::from_utf8(buf[body_start..].to_vec()).map_err(|_| "non-utf8 body")?,
     };
 
-    Ok(body)
+    Ok(HttpRequest {
+        target: target.to_string(),
+        body,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProgressUpdate {
+    Set(u8),
+    Increment(u8),
+}
+
+/// Returns an absolute or incremental progress update when present. Unknown
+/// query parameters are ignored for backward compatibility with endpoints
+/// that already append their own metadata.
+fn requested_progress(target: &str) -> Result<Option<ProgressUpdate>, ()> {
+    let Some((_, query)) = target.split_once('?') else {
+        return Ok(None);
+    };
+    let mut update = None;
+    for parameter in query.split('&') {
+        let Some((name, value)) = parameter.split_once('=') else {
+            if parameter == "progress" || parameter == "progress_inc" {
+                return Err(());
+            }
+            continue;
+        };
+        let kind = match name {
+            "progress" => ProgressUpdate::Set,
+            "progress_inc" => ProgressUpdate::Increment,
+            _ => continue,
+        };
+        if update.is_some() {
+            return Err(());
+        }
+        let value = value.parse::<u8>().map_err(|_| ())?;
+        if value > 100 {
+            return Err(());
+        }
+        update = Some(kind(value));
+    }
+    Ok(update)
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -304,10 +397,10 @@ mod tests {
         assert_eq!(d.len(), 1);
     }
 
-    fn post(port: u16, body: &str) -> String {
+    fn post_target(port: u16, target: &str, body: &str) -> String {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         let req = format!(
-            "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{}",
+            "POST {target} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{}",
             body.len(),
             body
         );
@@ -315,6 +408,10 @@ mod tests {
         let mut resp = String::new();
         s.read_to_string(&mut resp).ok();
         resp
+    }
+
+    fn post(port: u16, body: &str) -> String {
+        post_target(port, "/", body)
     }
 
     #[test]
@@ -328,9 +425,10 @@ mod tests {
 
         let resp = post(port, "drink-water");
         assert!(resp.contains("matched"), "got: {resp}");
-        // Give the thread a beat to push to the channel.
-        thread::sleep(Duration::from_millis(50));
-        assert!(rx.try_recv().is_ok());
+        assert_eq!(
+            rx.recv_timeout(Duration::from_millis(100)),
+            Ok(WebhookEvent::Complete)
+        );
 
         drop(l);
     }
@@ -341,8 +439,116 @@ mod tests {
         let port = l.port();
         let resp = post(port, "ping\n");
         assert!(resp.contains("matched"), "got: {resp}");
-        thread::sleep(Duration::from_millis(50));
-        assert!(rx.try_recv().is_ok());
+        assert_eq!(
+            rx.recv_timeout(Duration::from_millis(100)),
+            Ok(WebhookEvent::Complete)
+        );
+        drop(l);
+    }
+
+    #[test]
+    fn listener_reports_progress_without_completing() {
+        let (l, rx) = start_listener("127.0.0.1", 0, "hold-position".to_string()).unwrap();
+        let port = l.port();
+
+        let resp = post_target(port, "/?progress=42", "hold-position");
+        assert!(resp.contains("progress"), "got: {resp}");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_millis(100)),
+            Ok(WebhookEvent::Progress(42))
+        );
+        assert!(rx.try_recv().is_err());
+
+        drop(l);
+    }
+
+    #[test]
+    fn progress_increment_accumulates_and_saturates_at_completion() {
+        let (l, rx) = start_listener("127.0.0.1", 0, "exercise".to_string()).unwrap();
+        let port = l.port();
+
+        let resp = post_target(port, "/?progress_inc=25", "exercise");
+        assert!(resp.contains("progress"), "got: {resp}");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_millis(100)),
+            Ok(WebhookEvent::Progress(25))
+        );
+
+        let resp = post_target(port, "/?progress_inc=30", "exercise");
+        assert!(resp.contains("progress"), "got: {resp}");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_millis(100)),
+            Ok(WebhookEvent::Progress(55))
+        );
+
+        let resp = post_target(port, "/?progress=10", "exercise");
+        assert!(resp.contains("progress"), "got: {resp}");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_millis(100)),
+            Ok(WebhookEvent::Progress(10))
+        );
+
+        let resp = post_target(port, "/?progress_inc=100", "exercise");
+        assert!(resp.contains("matched"), "got: {resp}");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_millis(100)),
+            Ok(WebhookEvent::Complete)
+        );
+
+        drop(l);
+    }
+
+    #[test]
+    fn one_hundred_percent_completes() {
+        let (l, rx) = start_listener("127.0.0.1", 0, "hold-position".to_string()).unwrap();
+        let port = l.port();
+
+        let resp = post_target(port, "/?progress=100", "hold-position");
+        assert!(resp.contains("matched"), "got: {resp}");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_millis(100)),
+            Ok(WebhookEvent::Complete)
+        );
+
+        drop(l);
+    }
+
+    #[test]
+    fn invalid_progress_is_rejected() {
+        let (l, rx) = start_listener("127.0.0.1", 0, "hold-position".to_string()).unwrap();
+        let port = l.port();
+
+        let resp = post_target(port, "/?progress=101", "hold-position");
+        assert!(resp.contains("400 Bad Request"), "got: {resp}");
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+        let resp = post_target(port, "/?progress_inc=101", "hold-position");
+        assert!(resp.contains("400 Bad Request"), "got: {resp}");
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+        let resp = post_target(port, "/?progress=20&progress_inc=10", "hold-position");
+        assert!(resp.contains("400 Bad Request"), "got: {resp}");
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+        drop(l);
+    }
+
+    #[test]
+    fn progress_still_requires_the_matching_payload() {
+        let (l, rx) = start_listener("127.0.0.1", 0, "hold-position".to_string()).unwrap();
+        let port = l.port();
+
+        let resp = post_target(port, "/?progress_inc=42", "wrong");
+        assert!(resp.contains("ignored"), "got: {resp}");
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+        let resp = post_target(port, "/?progress_inc=10", "hold-position");
+        assert!(resp.contains("progress"), "got: {resp}");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_millis(100)),
+            Ok(WebhookEvent::Progress(10))
+        );
+
         drop(l);
     }
 

@@ -4,6 +4,7 @@ use std::time::Duration;
 pub struct BreakScreenState {
     pub timer: Option<Duration>,
     pub condition: Option<ConditionLine>,
+    pub webhook_progress: Option<u8>,
     pub activity: Option<ActivityLine>,
     pub reduced_motion: bool,
     pub input_locked: bool,

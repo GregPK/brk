@@ -23,6 +23,8 @@ pub struct Snapshot {
     pub break_started: Option<u64>,
     pub message: Option<String>,
     pub webhook_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_progress: Option<u8>,
     pub updated_at: u64,
 }
 
@@ -50,6 +52,7 @@ impl Snapshot {
             break_started: None,
             message: None,
             webhook_url: None,
+            webhook_progress: None,
             updated_at: now_secs(),
         }
     }
@@ -64,7 +67,13 @@ impl Snapshot {
         self.break_started = Some(now_secs());
         self.message = message;
         self.webhook_url = webhook_url;
+        self.webhook_progress = None;
         self.break_timer = break_timer;
+        self.updated_at = now_secs();
+    }
+
+    pub fn update_webhook_progress(&mut self, percent: u8) {
+        self.webhook_progress = Some(percent.min(100));
         self.updated_at = now_secs();
     }
 }
@@ -127,6 +136,9 @@ pub fn print() -> Result<(), Box<dyn Error>> {
         }
         if let Some(url) = snapshot.webhook_url.as_deref() {
             println!("webhook: {url}");
+        }
+        if let Some(percent) = snapshot.webhook_progress {
+            println!("webhook progress: {percent}%");
         }
     } else {
         let percent = if snapshot.activity_secs == 0 {
@@ -235,5 +247,23 @@ updated-at = 1
 "#;
         let snapshot: Snapshot = toml::from_str(encoded).unwrap();
         assert!(snapshot.break_timer);
+    }
+
+    #[test]
+    fn webhook_progress_updates_without_restarting_the_break() {
+        let mut snapshot = Snapshot::monitoring(20, 100, 2, 60, 30);
+        snapshot.start_break(
+            Some("Hold position".into()),
+            Some("http://127.0.0.1:8765/".into()),
+            false,
+        );
+        let started = snapshot.break_started;
+
+        snapshot.update_webhook_progress(42);
+
+        assert_eq!(snapshot.webhook_progress, Some(42));
+        assert_eq!(snapshot.break_started, started);
+        let encoded = toml::to_string(&snapshot).unwrap();
+        assert!(encoded.contains("webhook-progress = 42"));
     }
 }

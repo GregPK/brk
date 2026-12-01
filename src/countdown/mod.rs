@@ -27,7 +27,7 @@ use tachyonfx::pattern::WavePattern;
 use tachyonfx::wave::{Oscillator, WaveLayer};
 use tachyonfx::{fx, EffectManager};
 
-use crate::ipc::MonitorEvent;
+use crate::ipc::{MonitorEvent, MonitorEventDecoder};
 
 use animation::{update_ambient, AmbientState};
 use render::render_break_screen;
@@ -135,6 +135,7 @@ pub fn run(args: CountdownCli) -> Result<(), Box<dyn Error>> {
     let mut state = BreakScreenState {
         timer: total,
         condition,
+        webhook_progress: None,
         activity,
         reduced_motion: args.reduced_motion,
         input_locked: true,
@@ -167,6 +168,7 @@ pub fn run(args: CountdownCli) -> Result<(), Box<dyn Error>> {
     let mut last_flash_drawn = false;
     let mut last_size: Option<(u16, u16)> = None;
     let mut buf = [0u8; 256];
+    let mut event_decoder = MonitorEventDecoder::default();
 
     let result = (|| -> Result<(), Box<dyn Error>> {
         loop {
@@ -190,13 +192,16 @@ pub fn run(args: CountdownCli) -> Result<(), Box<dyn Error>> {
                     Ok(0) => break,
                     Ok(n) => {
                         for b in &buf[..n] {
-                            match MonitorEvent::decode(*b) {
+                            match event_decoder.decode(*b) {
                                 Some(MonitorEvent::RefreshMessage) => got_refresh = true,
                                 Some(MonitorEvent::Flash) => got_flash = true,
-                                // Unknown tag — treat as flash so it still
-                                // surfaces something visible but doesn't
-                                // misfire as a refresh.
-                                None => got_flash = true,
+                                Some(MonitorEvent::Progress(percent)) => {
+                                    if state.webhook_progress != Some(percent) {
+                                        state.webhook_progress = Some(percent);
+                                        first_draw = true;
+                                    }
+                                }
+                                None => {}
                             }
                         }
                     }
