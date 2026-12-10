@@ -507,6 +507,18 @@ src/
 
 ## TODO
 
+- [ ] Add monitor-lifetime webhook control for starting breaks, not only ending
+      active ones:
+  - Prefer one long-lived HTTP server with separate start and completion routes
+    over competing per-break listeners on the same port.
+  - Reuse the manual-break path so webhook-triggered breaks get identical
+    selection, status publication, input grabbing, and cleanup behavior.
+  - Make repeated start requests idempotent and define responses for an active
+    break, a queued request, blackout windows, and backend startup failures.
+  - Decide whether remote starts bypass blackouts like `brk break`, or require
+    an explicit request/config option to do so.
+  - Require an opt-in secret for non-loopback binds because this endpoint would
+    remain reachable whenever the monitor is running.
 - [ ] Decide whether the break-screen header needs a byline, and what it should say.
 - [x] Port the countdown UI to [ratatui](https://github.com/ratatui/ratatui) —
       start by just adopting the layout/constraint pattern (no widget rewrite yet).
