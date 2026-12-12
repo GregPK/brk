@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -127,12 +128,17 @@ fn resolve_config_path_in(input: &str, xdg_base: &Path) -> PathBuf {
     }
 }
 
-pub fn load_config(path: &Path) -> Result<Config, Box<dyn Error>> {
-    let content = std::fs::read_to_string(path)
-        .map_err(|e| format!("failed to read config {}: {e}", path.display()))?;
-    let cfg: Config = toml::from_str(&content)
-        .map_err(|e| format!("failed to parse config {}:\n{e}", path.display()))?;
-    Ok(cfg)
+pub fn read_config(path: &Path, required: bool) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => Ok(Some(content)),
+        Err(e) if !required && e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("failed to read config {}: {e}", path.display())),
+    }
+}
+
+pub fn parse_config(path: &Path, content: &str) -> Result<Config, Box<dyn Error>> {
+    toml::from_str(content)
+        .map_err(|e| format!("failed to parse config {}:\n{e}", path.display()).into())
 }
 
 /// Writes `cfg` to `path` in TOML. Refuses to overwrite an existing file.

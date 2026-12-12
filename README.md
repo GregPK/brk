@@ -50,7 +50,7 @@ Check the running monitor's phase and progress from another shell.
 brk status
 ```
 
-Start a break immediately with the running monitor's settings.
+Ask the running monitor to start a break.
 
 ```
 brk break
@@ -358,6 +358,11 @@ brk monitor -c /etc/brk.toml        # explicit absolute path
 
 A bare name without `/` or an extension is shorthand. `brk` uses other
 values as paths as written. Command-line flags override file values.
+
+While monitoring, `brk` checks the same config path about once a second.
+Changes apply to manual and scheduled breaks. If you edit the file during a
+break, the monitor picks up the changes after that break ends. If a reload
+fails, the monitor logs the error and keeps its last valid settings.
 
 ### Writing a config
 

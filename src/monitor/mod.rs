@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::error::Error;
+use std::path::Path;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -160,6 +161,19 @@ impl MonitorCli {
     }
 }
 
+fn effective_config(
+    path: &Path,
+    contents: &Result<Option<String>, String>,
+    cli: &Config,
+) -> Result<Config, Box<dyn Error>> {
+    let mut cfg = match contents.as_ref().map_err(String::as_str)?.as_deref() {
+        Some(contents) => config::parse_config(path, contents)?,
+        None => Config::default(),
+    };
+    cfg.merge(cli.clone());
+    Ok(cfg)
+}
+
 pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
     let parts = args.into_partial();
 
@@ -172,27 +186,16 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
-    // Load config file: explicit -c is required; the default path is silently
-    // skipped if absent. Either way, validate the file early.
-    let file_cfg = if let Some(arg) = parts.config_file.as_deref() {
-        let path = config::resolve_config_path(arg);
-        let cfg = config::load_config(&path)?;
-        eprintln!("brk: loaded config from {}", path.display());
-        cfg
-    } else {
-        let path = config::default_config_path();
-        if path.exists() {
-            let cfg = config::load_config(&path)?;
-            eprintln!("brk: loaded config from {}", path.display());
-            cfg
-        } else {
-            Config::default()
-        }
-    };
-
-    // CLI overrides file values.
-    let mut cfg = file_cfg;
-    cfg.merge(parts.cfg);
+    let config_required = parts.config_file.is_some();
+    let config_path = parts
+        .config_file
+        .as_deref()
+        .map_or_else(config::default_config_path, config::resolve_config_path);
+    let mut config_contents = config::read_config(&config_path, config_required);
+    let cfg = effective_config(&config_path, &config_contents, &parts.cfg)?;
+    if matches!(config_contents, Ok(Some(_))) {
+        eprintln!("brk: loaded config from {}", config_path.display());
+    }
 
     // --save-config-snapshot writes the merged effective config (file + CLI)
     // and exits. Refuses to overwrite, same as --save-config.
@@ -204,7 +207,7 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
     }
 
     // Resolve to concrete values for the runtime.
-    let settings = Settings::from_config(cfg)?;
+    let mut settings = Settings::from_config(cfg)?;
 
     let mut backend = backend::select(&settings)?;
 
@@ -240,6 +243,33 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
     let status = Publisher::new()?;
     loop {
         sleep(Duration::from_secs(1));
+        let manual_break = control::take_break_request()?;
+        let contents = config::read_config(&config_path, config_required);
+        if contents != config_contents {
+            // Remember rejected edits too so an unchanged error isn't logged every tick.
+            config_contents = contents;
+            let reload = effective_config(&config_path, &config_contents, &parts.cfg)
+                .and_then(Settings::from_config)
+                .and_then(|next| {
+                    // The backend caches the escape binding and Wayland idle threshold.
+                    if next.escape != settings.escape
+                        || next.idle_reset_secs != settings.idle_reset_secs
+                    {
+                        backend = backend::select(&next)?;
+                    }
+                    Ok(next)
+                });
+            match reload {
+                Ok(next) => {
+                    settings = next;
+                    eprintln!("brk: reloaded configuration ({})", config_path.display());
+                }
+                Err(e) => eprintln!(
+                    "brk: config reload failed, using previous settings ({})\n{e}",
+                    config_path.display(),
+                ),
+            }
+        }
         let idle_ms = backend.idle_ms()?;
         let tick = counter.tick(idle_ms, settings.idle_reset_secs);
         let snapshot = Snapshot::monitoring(
@@ -254,7 +284,6 @@ pub fn run(args: MonitorCli) -> Result<(), Box<dyn Error>> {
             eprintln!("brk: idle threshold reached, activity counter reset");
         }
 
-        let manual_break = control::take_break_request()?;
         if manual_break || counter.should_break(settings.activity_secs) {
             let by_window = !manual_break
                 && blackout::in_blackout(
@@ -402,6 +431,46 @@ fn should_show_timer(condition_only: bool, webhook: Option<&Webhook>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn rereads_config_and_reapplies_cli_overrides() {
+        let path =
+            std::env::temp_dir().join(format!("brk-reload-test-{}.toml", std::process::id()));
+        let cli = Config {
+            activity_secs: Some(900),
+            ..Config::default()
+        };
+        let load = |required| {
+            let contents = config::read_config(&path, required);
+            effective_config(&path, &contents, &cli).and_then(Settings::from_config)
+        };
+
+        assert!(load(true).is_err());
+        assert_eq!(
+            load(false).unwrap().break_secs,
+            crate::settings::defaults::BREAK_SECS
+        );
+
+        fs::write(&path, "break-secs = 30\nactivity-secs = 180\n").unwrap();
+        let initial = load(true).unwrap();
+        fs::write(
+            &path,
+            "break-secs = 60\nactivity-secs = 360\nescape-key = 'none'\n",
+        )
+        .unwrap();
+        let reloaded = load(true).unwrap();
+        fs::write(&path, "break-secs = 'invalid'\n").unwrap();
+        let malformed = load(true);
+        fs::remove_file(&path).unwrap();
+
+        assert_eq!(initial.break_secs, 30);
+        assert_eq!(reloaded.break_secs, 60);
+        assert_eq!(reloaded.idle_reset_secs, 60);
+        assert_eq!(reloaded.activity_secs, 900);
+        assert!(!reloaded.escape.is_enabled());
+        assert!(malformed.is_err());
+    }
 
     fn webhook(payload: &str) -> Webhook {
         Webhook {

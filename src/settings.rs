@@ -71,7 +71,7 @@ impl WebhookSettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EscapeSetting {
     /// User-facing name (e.g. "F9"). Empty when disabled.
     pub key_name: String,
