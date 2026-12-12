@@ -1,9 +1,7 @@
 # brk
 
-A forced-break activity monitor for Linux/X11. Unlike other break tools,
-brk lets you end a break by **completing the task it's nudging you to
-do** — verified via a local HTTP POST. Action-gated unlock instead of
-forced waiting.
+`brk` is a forced-break timer for Linux/X11. You can set a task for each
+break and use a local HTTP POST to tell `brk` when you've finished it.
 
 ```
 brk monitor \
@@ -11,26 +9,24 @@ brk monitor \
     --webhook 'stand-up:Stand up and stretch'
 ```
 
-After 30 min of continuous keyboard/mouse activity, brk takes over the
-screen, picks one webhook at random, humanizes its payload as the highlighted
-break-ending condition, and shows its message as a suggested activity under a
-5-min countdown. POSTing the matching payload to
-`http://127.0.0.1:8765/` ends the break immediately:
+After 30 minutes of continuous keyboard or mouse activity, `brk` takes over
+the screen and picks one webhook at random. It turns the payload into a
+readable completion prompt and shows the message below a five-minute countdown.
+If it picked the water break, the first POST to `http://127.0.0.1:8765/` below
+ends the break immediately. The second shows a payload it ignores.
 
 ```
 curl --data-binary 'drink-water' http://127.0.0.1:8765/   # break ends
 curl --data-binary 'wrong'       http://127.0.0.1:8765/   # ignored
 ```
 
-Wire that POST to a phone shortcut, a Home Assistant automation, a
-smart-watch button — anything that fires when you've actually done the
-thing. The break becomes a verified completion checkpoint instead of five
-minutes of forced waiting.
+You can send the POST from a phone shortcut, a Home Assistant automation, or
+a smartwatch button when you finish the task.
 
-Without any `--webhook`, brk runs as a plain timer-based forced break with
-the usual extras (blackout windows, dynamic message sources, an escape
-key — see below). 5 min of idle resets the activity counter; any
-key/click during a break briefly accents the locked-input indicator.
+A break runs on the timer alone when there's no webhook to match. Blackout
+windows, suggested activities from shell commands, and the escape key still
+work. Five minutes of idle time resets the activity counter. Pressing a key
+or clicking during a break briefly highlights the locked-input indicator.
 
 ## Build
 
@@ -39,8 +35,8 @@ cargo build --release
 install -Dm755 target/release/brk ~/.local/bin/brk
 ```
 
-Requires: X11 session, `xterm` on `$PATH`, the XScreenSaver X extension
-(available on essentially every X server).
+You'll need an X11 session, `xterm` on `$PATH`, and the XScreenSaver
+extension, which is available on most X servers.
 
 ## Usage
 
@@ -48,22 +44,22 @@ Requires: X11 session, `xterm` on `$PATH`, the XScreenSaver X extension
 brk monitor
 ```
 
-Inspect the running monitor's current phase and progress from another shell:
+Check the running monitor's phase and progress from another shell.
 
 ```
 brk status
 ```
 
-Start a break immediately using the running monitor's current configuration:
+Start a break immediately with the running monitor's settings.
 
 ```
 brk break
 ```
 
-Manual breaks use the same duration, message/webhook selection, and cleanup as
-scheduled breaks. They intentionally bypass blackout windows and commands.
+Manual breaks use the same duration, message and webhook selection, and
+cleanup as scheduled breaks. They bypass blackout windows and commands.
 
-Custom timings (useful for verifying behavior without waiting 30 minutes):
+Use shorter timings to try a break without waiting 30 minutes.
 
 ```
 brk monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
@@ -71,35 +67,33 @@ brk monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
 
 | flag                | default | meaning                                      |
 | ------------------- | ------- | -------------------------------------------- |
-| `--idle-reset-secs` | =break-secs | inactivity that resets the activity counter (defaults to the break length) |
-| `--activity-secs`   | 1800    | continuous activity that triggers a break    |
-| `--break-secs`      | 300     | length of the break                          |
-| `--condition-only` | false | for webhook breaks, wait for completion without showing a timer; safely falls back to the timer if no usable condition is available |
-| `--message-cmd CMD` | *unset* | shell command whose first stdout line is shown as an optional suggested activity |
-| `--reduced-motion` | false | disable sunset shimmer, star twinkle, and sun pulsing; slow the condition spinner |
-| `--escape-key KEY`  | F9      | key that ends any break immediately (fallback/dev hatch); `none` to disable |
-| `--blackout WINDOWS`| *none*  | local-time `HH:MM-HH:MM` windows (comma-separated, repeatable) where breaks are suppressed |
-| `--blackout-cmd CMD`| *unset* | shell command run at each break decision; non-zero exit suppresses the break |
-| `--webhook 'P:M'`   | *none*  | webhook entry — payload `P` becomes the end condition; message `M` becomes the suggested activity. Repeatable; one is picked at random per break |
-| `--webhook-cmd CMD` | *unset* | shell command that produces webhooks dynamically (one `payload: message` per line on stdout) |
-| `--webhook-port N`  | 8765    | port for the webhook HTTP listener |
-| `--webhook-bind IP` | 127.0.0.1 | listener address; use `0.0.0.0` for trusted-LAN access |
-| `-c`, `--config-file` | `$XDG_CONFIG_HOME/brk/config.toml` if present | load options from a TOML file (CLI overrides values from it) |
-| `--save-config NAME` | — | write CLI-supplied options to a new TOML file and exit; refuses to overwrite |
-| `--save-config-snapshot NAME` | — | write the *effective* config (loaded file + CLI overrides) and exit; refuses to overwrite |
+| [`--idle-reset-secs`](#verify-the-monitor) | =break-secs | inactivity that resets the activity counter (defaults to the break length) |
+| [`--activity-secs`](#verify-the-monitor) | 1800 | continuous activity that triggers a break |
+| [`--break-secs`](#verify-the-monitor) | 300 | length of the break |
+| [`--condition-only`](#condition-only-breaks) | false | wait for the webhook with the timer hidden. Uses the timer if no usable condition is available |
+| [`--message-cmd CMD`](#showing-a-suggested-activity) | *unset* | shell command whose first stdout line is shown as an optional suggested activity |
+| [`--reduced-motion`](#reduced-motion) | false | turn off the sunset shimmer, star twinkle, and sun pulsing and slow the condition spinner |
+| [`--escape-key KEY`](#escape-key) | F9 | key that ends any break immediately. Set to `none` to disable it |
+| [`--blackout WINDOWS`](#blackout-windows) | *none* | local-time `HH:MM-HH:MM` windows (comma-separated, repeatable) where breaks are suppressed |
+| [`--blackout-cmd CMD`](#blackout-commands) | *unset* | shell command run at each break decision. A nonzero exit status skips the break |
+| [`--webhook 'P:M'`](#webhook-completion) | *none* | payload `P` sets the completion condition and message `M` suggests an activity. Repeat the flag to let `brk` pick an entry at random for each break |
+| [`--webhook-cmd CMD`](#dynamic-webhooks) | *unset* | shell command that produces webhooks dynamically (one `payload: message` per line on stdout) |
+| [`--webhook-port N`](#webhook-listener) | 8765 | port for the webhook HTTP listener |
+| [`--webhook-bind IP`](#webhook-listener) | 127.0.0.1 | listener address. Use `0.0.0.0` for access from a trusted LAN |
+| [`-c`, `--config-file`](#configuration-file) | `$XDG_CONFIG_HOME/brk/config.toml` if present | load options from a TOML file (CLI overrides values from it) |
+| [`--save-config NAME`](#writing-a-config) | — | write command-line options to a new TOML file and exit. Existing files are protected |
+| [`--save-config-snapshot NAME`](#saving-a-config-snapshot) | — | write the loaded settings with command-line overrides to a new TOML file and exit. Existing files are protected |
 
-The `countdown` subcommand is what `brk` re-executes inside `xterm`; you
-don't normally invoke it by hand. The screen respects the standard `NO_COLOR`
-environment variable; unset it to use the lime/gray palette.
+`brk` runs its internal `countdown` subcommand inside `xterm`. The break
+screen respects `NO_COLOR`. Unset it to use the lime and gray palette.
 
-### Webhook completion (the headline feature)
+### Webhook completion
 
-A break can be ended by an external HTTP POST. Each webhook entry pairs a
-plaintext **payload** with a **message**. The payload is humanized for the
-“Break will end when you …” condition (`go-outside` → `go outside`); the
-message is rendered separately as “Consider doing: …”. `brk` listens on
-`http://127.0.0.1:<port>/` for a POST whose body matches the original payload.
-Matching → break ends; other payloads → 200 with body `ignored`.
+Each `--webhook` entry pairs a plain-text payload with a message. The break screen
+turns `go-outside` into `go outside` for the "Break will end when you …" prompt
+and displays the message separately as "Consider doing: …". Send the original
+payload as the POST body to `http://127.0.0.1:<port>/` to end the break. Other
+payloads get HTTP 200 with the body `ignored`.
 
 ```
 brk monitor \
@@ -108,7 +102,7 @@ brk monitor \
     --webhook-port 8765
 ```
 
-Or in TOML:
+You can also configure webhooks in TOML.
 
 ```toml
 webhook-port = 8765
@@ -122,16 +116,16 @@ payload = "stand-up"
 message = "Stand up and stretch"
 ```
 
-Testing from another shell while the break is up:
+Test from another shell during a break. The first request ends the break if
+`drink-water` is the payload `brk` selected.
 
 ```
 curl --data-binary 'drink-water' http://127.0.0.1:8765/    # ends the break
 curl --data-binary 'wrong'        http://127.0.0.1:8765/   # ignored
 ```
 
-**Progress updates.** A matching webhook can report an absolute percentage or
-add to the current percentage. Either form keeps the break open and adds a
-progress bar to the break screen:
+To show a progress bar during the break, send a matching webhook with a
+percentage or an increment.
 
 ```sh
 curl --data-binary 'stand-up' 'http://127.0.0.1:8765/?progress=20'
@@ -139,22 +133,23 @@ curl --data-binary 'stand-up' 'http://127.0.0.1:8765/?progress_inc=10'
 curl --data-binary 'stand-up' 'http://127.0.0.1:8765/?progress=100'
 ```
 
-`progress=N` sets the percentage, while `progress_inc=N` adds to the value
-already received during this break. Results from 0 through 99 update the
-display and return `progress`; reaching 100 completes the break and returns
-`matched`, just like posting the payload without a query parameter. Increments
-saturate at 100 and are intentionally non-idempotent: if an external system
-retries the same request, it is counted again.
+`progress=N` sets the percentage, and `progress_inc=N` adds to the current
+percentage for this break. Values from 0 through 99 update the progress bar
+and return `progress`. At 100, the break ends and the listener returns
+`matched`, the same as a POST with no query parameter. Increments are capped
+at 100. If a client retries an increment, `brk` counts it again.
 
-The body must still match the selected webhook payload. A mismatched body
-returns `ignored`; malformed, conflicting, or out-of-range progress parameters
-return HTTP 400. The latest percentage is also shown by `brk status`.
+A body that differs from the selected payload gets `ignored`. Malformed,
+conflicting, or out-of-range progress parameters get HTTP 400. `brk status`
+shows the latest percentage.
 
-**Dynamic webhooks via `--webhook-cmd`.** Mirrors `--message-cmd` /
-`--blackout-cmd`: `brk` runs the command at the start of each break and reads
-`payload: message` lines from its stdout (one per line, split on the first
-`:`). Use this when the right (payload, message) depends on context — current
-calendar event, focused window, etc.
+#### Dynamic webhooks
+
+Like `--message-cmd` and `--blackout-cmd`, `--webhook-cmd` takes a shell
+command. At the start of each break, `brk` reads one `payload: message` entry
+per stdout line and splits each line on the first `:`. The command can choose
+entries based on the time of day, the current calendar event, or the focused
+window.
 
 ```
 brk monitor --webhook-cmd '
@@ -166,38 +161,43 @@ brk monitor --webhook-cmd '
 '
 ```
 
-When `--webhook-cmd` is set, its stdout replaces the static `[[webhooks]]`
-list for that break. On cmd failure or empty/all-malformed output, `brk`
-logs a warning and falls back to the static list (timer-only if neither
-yields any).
+Output from `--webhook-cmd` replaces the static `[[webhooks]]` list for that
+break. If the command fails or produces zero valid entries, `brk` logs a
+warning and uses the static list. If that list is empty too, the break runs
+on the timer.
 
-When a webhook and `--message-cmd` are both active, a non-empty webhook message
-wins as the suggested activity. `--message-cmd` is used only when the webhook
-message is blank, or when there is no webhook. SPACE refreshes command-sourced
-activities; webhook activities remain fixed for that break. The timer and
-`--escape-key` still end the break normally unless `--condition-only` is set.
+A non-empty webhook message takes precedence as the suggested activity.
+`brk` uses `--message-cmd` if the webhook message is blank or there's no
+webhook. Space refreshes suggestions from the command. Webhook suggestions
+stay fixed for the break.
 
-With `--condition-only`, a usable webhook is the only normal completion path;
-the configured escape key remains available. If no webhook is selected or the
-listener cannot bind, brk keeps the configured timer so a configuration failure
-cannot leave an indefinite lock.
+#### Condition-only breaks
+
+With `--condition-only`, a break with a usable webhook waits for the matching
+POST without a countdown. The configured `--escape-key` still works. If no
+webhook is selected or the listener can't bind, `brk` uses the configured
+timer to avoid locking input indefinitely.
 
 ```
 brk monitor --condition-only --webhook 'exercise:Shoulder physio'
 ```
 
-The HTTP listener binds to **127.0.0.1 by default**. Set `--webhook-bind
-0.0.0.0` only when trusted-LAN devices need access. There is no auth; the
-matching payload is the security model. The listener exists only during a break.
+#### Webhook listener
 
-### Daily “buy-in” break
+The HTTP listener runs only during a break. By default it binds to 127.0.0.1
+on port 8765. Use `--webhook-port N` to change the port. Set
+`--webhook-bind 0.0.0.0` only when devices on a trusted LAN need access.
+Anyone who can reach the listener and send the matching payload can end the
+break without authenticating.
 
-A buy-in is an ordinary condition-only break requested at the beginning of the
-day. It uses the running monitor's normal webhook selection, suggested activity,
-input grabbing, status publication, and cleanup. There is no separate buy-in
-configuration to keep in sync.
+### Daily "buy-in" break
 
-First make every webhook-backed break untimed in `config.toml`:
+A buy-in is a condition-only break at the start of the day. The running
+monitor uses its usual settings and handles the webhook, suggested activity,
+input grab, status updates, and cleanup as it would for any other break.
+
+Set `condition-only = true` in `config.toml` to make every webhook-backed
+break untimed.
 
 ```toml
 condition-only = true
@@ -207,13 +207,13 @@ condition-only = true
 ```
 
 Configure `[[webhooks]]` or `webhook-cmd` normally. With `condition-only = true`,
-a break that has a usable webhook stays open until its matching payload arrives.
-If no usable webhook is available or the listener cannot bind, brk deliberately
-falls back to `break-secs` rather than risk an indefinite lock. The configured
-escape key also remains an exit path unless it is disabled.
+a break with a usable webhook waits for the matching payload. If there's no
+usable webhook or the listener can't bind, `brk` falls back to `break-secs`
+so input can recover when the timer expires. The configured escape key works
+unless you disable it.
 
-`brk break` already requests a break using that configuration. To request one
-every day at 08:00, create `~/.config/systemd/user/brk-buy-in.service`:
+To run `brk break` every day at 08:00, create
+`~/.config/systemd/user/brk-buy-in.service`.
 
 ```ini
 [Unit]
@@ -229,7 +229,7 @@ Restart=on-failure
 RestartSec=2s
 ```
 
-Then create `~/.config/systemd/user/brk-buy-in.timer`:
+Then create `~/.config/systemd/user/brk-buy-in.timer`.
 
 ```ini
 [Unit]
@@ -244,7 +244,7 @@ Unit=brk-buy-in.service
 WantedBy=timers.target
 ```
 
-Enable the timer and inspect its next run:
+Enable the timer and check when it will run next.
 
 ```sh
 systemctl --user daemon-reload
@@ -256,16 +256,15 @@ systemctl --user list-timers brk-buy-in.timer
 missed. Change `OnCalendar` to define the start of your day. Test the setup
 without waiting by running `systemctl --user start brk-buy-in.service`.
 
-The request is idempotent when a break is active or already queued. Like any
-manual `brk break`, a buy-in bypasses blackout windows and `blackout-cmd`; these
-normally protect automatically scheduled breaks, not an explicit request.
+A repeat request leaves an active or queued break as it is. Like any manual
+`brk break`, the buy-in bypasses blackout windows and `blackout-cmd`.
 
 ### Showing a suggested activity
 
-`--message-cmd` runs an arbitrary shell command at the start of each break
-and displays its first non-empty stdout line as “Consider doing: …” below the
-sunset or break condition. A non-empty webhook message takes precedence; long
-output is word-wrapped.
+`--message-cmd` runs a shell command at the start of each break and displays
+its first non-empty stdout line as "Consider doing: …" below the sunset or
+break condition. A non-empty webhook message takes precedence. The break
+screen wraps long suggestions.
 
 ```
 brk monitor --message-cmd ',ni text 2> /dev/null'
@@ -273,28 +272,35 @@ brk monitor --message-cmd 'fortune -s'
 brk monitor --message-cmd 'cat ~/.current-task'
 ```
 
-The command runs in `sh -c`, so quoting, pipes, and redirects all work.
-Note that the command inherits the environment of whatever launched `brk`,
-so under systemd you may need `Environment=PATH=%h/bin:/usr/local/bin:/usr/bin:/bin`
-in the unit file if your script lives in `~/bin`.
+The command runs in `sh -c`, so you can use quoting, pipes, and redirects.
+It inherits the monitor's environment. If systemd starts `brk` and your
+script lives in `~/bin`, you may need `Environment=PATH=%h/bin:/usr/local/bin:/usr/bin:/bin`
+in the unit file.
 
-**Manual refresh.** During a break, pressing **SPACE** re-runs `--message-cmd`
-and updates the displayed text — useful when your "current task" source changes
-mid-break. Other keys/clicks briefly accent the “input locked” footer as usual.
-Refreshes are rate-limited to once every 500 ms so holding the key doesn't
-spam the shell command. The new message materializes with a wave-pattern
-coalesce effect ([tachyonfx](https://github.com/ratatui/tachyonfx)).
+Press Space during a break to rerun `--message-cmd` if the suggested task has
+changed. `brk` refreshes at most once every 500 ms if you hold the key. It uses
+a wave coalesce effect to show the new message. Other keys and clicks briefly
+highlight the "input locked" footer. ([tachyonfx](https://github.com/ratatui/tachyonfx))
 
-**Escape key.** `--escape-key` (default **F9**) ends the current break
-immediately — an emergency exit and a convenience while developing/tuning.
-Accepts function keys (`F1`–`F12`) and common non-printing keys (`Escape`,
-`Pause`, `Home`, …); pass `none` to disable. When enabled and resolvable on
-your keymap, the key is named in the footer. Note that if your
-window manager already grabs the chosen key it won't reach `brk` — pick
-another in that case.
+### Reduced motion
 
-**Blackout windows.** `--blackout` suppresses breaks during one or more
-local-time windows — handy for recurring meetings you don't want interrupted:
+Run `brk monitor --reduced-motion` to keep the sunset still and slow the
+spinner on condition-only breaks. To keep this setting across runs, add
+`reduced-motion = true` to your config file.
+
+### Escape key
+
+`--escape-key` ends a break immediately, which also comes in handy when
+testing settings. It defaults to F9 and accepts function keys (`F1` to `F12`)
+and common non-printing keys such as
+`Escape`, `Pause`, and `Home`. Set it to `none` to disable it. The footer
+names the key if it's enabled and `brk` can find it in your keymap. Choose
+another key if your window manager already grabs it.
+
+### Blackout windows
+
+Use `--blackout` to skip automatic breaks during recurring meetings or other
+local time windows.
 
 ```
 brk monitor --blackout 09:30-10:00
@@ -302,21 +308,18 @@ brk monitor --blackout 09:30-10:00,16:00-16:15      # comma-separated
 brk monitor --blackout 09:30-10:00 --blackout 13:00-13:30   # repeated
 ```
 
-Times are `HH:MM` in your system's local timezone. A window where the start is
-later than the end is treated as crossing midnight (e.g. `23:30-00:15`). When
-the activity threshold is reached inside a window, the break is skipped and the
-activity counter is reset, so nothing fires during the window — and no break
-pops the instant it ends.
+Times are `HH:MM` in your system's local time zone. If the start is later than
+the end, the window crosses midnight, as in `23:30-00:15`. When you reach the
+activity threshold during a window, `brk` skips the break and resets the
+counter. The skipped break won't pop up when the window ends.
 
-**Calendar-aware blackouts.** `--blackout-cmd` runs an arbitrary shell command
-at each break decision. **Exit 0 means "no blackout, go ahead and break"**;
-**non-zero means "blackout, suppress this break"** (and reset the counter,
-same as a time window). Use it to consult a calendar, check whether a focus
-app is running, etc.:
+### Blackout commands
 
-Remember the polarity: the command answers *"is it OK to break right now?"* —
-exit **0 means yes (proceed)**, non-zero means no (suppress). So an
-"in a meeting" check has to *fail* when you're in a meeting.
+Use `--blackout-cmd` to check a calendar or see whether a focus app is running.
+`brk` runs the command each time it decides whether to start an automatic
+break. Exit 0 allows the break. Any nonzero exit skips it and resets the
+activity counter, just like a blackout window. If your check detects a
+meeting, have it exit with a nonzero status.
 
 ```
 # Mic idle (= not in a meeting) → exit 0 → OK to break.
@@ -333,21 +336,18 @@ brk monitor --blackout-cmd '! wmctrl -l | grep -qi "zoom meeting\|google meet\|m
 brk monitor --blackout-cmd '! gcalcli agenda --nostarted --military "$(date +%H:%M)" "$(date -d +1min +%H:%M)" | grep -q .'
 ```
 
-The command runs via `sh -c` and inherits the monitor's environment. It runs
-synchronously, so keep it fast (a few seconds at most) — a hanging command
-will delay the break decision. If the command fails to spawn at all (e.g. the
-script doesn't exist), the error is logged and the break is *not* suppressed,
-so a misconfigured command can't silently disable every break.
+The command runs in `sh -c` and inherits the monitor's environment. Keep it
+to a few seconds at most, since the monitor waits for it to finish. If `brk`
+can't start the command, it logs the error and allows the break.
 
-Both `--blackout` and `--blackout-cmd` can be used together; a break is
-suppressed if *either* says so.
+If you set both `--blackout` and `--blackout-cmd`, either can suppress the
+break.
 
 ## Configuration file
 
-`brk` reads options from a TOML file. By default it looks at
-`$XDG_CONFIG_HOME/brk/config.toml` (typically `~/.config/brk/config.toml`) and
-silently uses it if present. `-c` / `--config-file` selects a different file —
-and accepts a *shorthand name* that resolves under the same directory:
+`brk` automatically loads `$XDG_CONFIG_HOME/brk/config.toml` (typically
+`~/.config/brk/config.toml`) if it exists. Use `-c` or `--config-file` to load a
+different file by path or by shorthand name in the same directory.
 
 ```
 brk monitor                         # ~/.config/brk/config.toml if present
@@ -356,14 +356,14 @@ brk monitor -c ./local.toml         # explicit relative path
 brk monitor -c /etc/brk.toml        # explicit absolute path
 ```
 
-A bareword (no `/`, no extension) is treated as a shorthand name; anything
-else is used verbatim. **Command-line flags always override file values.**
+A bare name without `/` or an extension is shorthand. `brk` uses other
+values as paths as written. Command-line flags override file values.
 
 ### Writing a config
 
-`--save-config NAME-OR-PATH` writes whatever options you set on the command
-line to a new file and exits. It refuses to overwrite an existing file, and
-uses the same shorthand resolution as `-c`:
+`--save-config NAME-OR-PATH` writes the options you passed on the command
+line to a new file and exits. It refuses to overwrite an existing file and
+resolves shorthand names the same way as `-c`.
 
 ```
 brk monitor \
@@ -373,26 +373,27 @@ brk monitor \
     --save-config long-break
 ```
 
-That writes `~/.config/brk/long-break.toml`. Defaults are *not* baked in —
-only the values you explicitly passed are saved, so when the project's
-defaults evolve you'll pick the new ones up automatically.
+This writes `~/.config/brk/long-break.toml`. Any setting you leave out will
+use the current default when you load the file later.
 
-If you want to *snapshot* the settings you're currently running with —
-loaded file merged with CLI overrides — use `--save-config-snapshot`:
+### Saving a config snapshot
+
+Use `--save-config-snapshot` to save the loaded settings with your
+command-line overrides applied.
 
 ```
 brk monitor -c long-break --break-secs 900 --save-config-snapshot longer
 ```
 
-That writes a file containing everything from `long-break.toml` *plus* the
-`break-secs = 900` override. Useful when you've been iterating with `-c
-existing --some-flag …` and want to commit the result to a new file.
+This saves the settings from `long-break.toml` with `break-secs = 900`. You
+can use it to save the result after trying options with `-c
+existing --some-flag …`.
 `--save-config` and `--save-config-snapshot` are mutually exclusive.
 
 ### File format
 
-TOML, kebab-case keys matching the CLI flag names. Unknown keys are an
-error (catches typos):
+TOML keys use kebab case and match the CLI flag names. `brk` reports unknown
+keys as errors.
 
 ```toml
 break-secs = 600
@@ -406,12 +407,12 @@ blackout = ["09:30-10:00", "14:00-14:30"]
 blackout-cmd = '[ -z "$(pactl list source-outputs short)" ]'
 ```
 
-For `blackout`, the CLI form `--blackout 09:30-10:00,14:00-14:30` replaces
-the file's list entirely (the field doesn't merge — set it in one place).
+The option `--blackout 09:30-10:00,14:00-14:30` replaces the entire `blackout`
+list from the file.
 
 ## Auto-start (systemd user service)
 
-Create `~/.config/systemd/user/brk.service`:
+Create `~/.config/systemd/user/brk.service`.
 
 ```ini
 [Unit]
@@ -426,73 +427,70 @@ Restart=on-failure
 WantedBy=default.target
 ```
 
-Then `systemctl --user enable --now brk`.
+Enable and start the service with `systemctl --user enable --now brk`.
 
-## Verification recipe
+## Verify the monitor
 
-Run with short timings so you don't wait 30 minutes:
+Run with short timings so you can test a full break cycle in under a minute.
 
 ```
 brk monitor --idle-reset-secs 5 --activity-secs 20 --break-secs 5
 ```
 
-1. **Idle reset.** Type/move the mouse for ~10 s, stop completely for >5 s,
-   then resume. The 20-second activity counter should restart from 0, so a
-   break should NOT trigger at the original 20-second mark.
-2. **Break triggers.** Keep typing/moving without pausing >5 s for 20 s
-   straight. A fullscreen black `xterm` should appear with a centered
-   countdown and animated sunset.
-3. **Input is blocked.** Open another window before triggering the break
-   (e.g. Alt-Tab to a text editor). When the break fires, keystrokes/clicks
-   should not reach that window.
-4. **Input feedback.** Press any key during the break. The “input locked”
-   footer should turn lime briefly, then return to gray after ~1.5 s.
-5. **Crash recovery.** From a separate TTY, `pkill -9 brk` during a break.
-   Input should return immediately (X auto-releases grabs when the grabbing
-   client disconnects).
-6. **Resume.** After the countdown hits 0, the `xterm` should close and
-   monitoring should resume from a zeroed activity counter.
+1. Type or move the mouse for about 10 seconds, stop for more than 5 seconds,
+   then resume. The activity counter should restart from zero, delaying the
+   break until you've been active for another 20 seconds.
+2. Keep typing or moving the mouse for 20 seconds without a pause longer than
+   5 seconds. A fullscreen black `xterm` should open with a centered countdown
+   and an animated sunset.
+3. Before triggering another break, switch to another window, such as a text
+   editor. Check that keystrokes and clicks stop reaching it once the break
+   starts.
+4. Press a key during the break. The "input locked" footer should turn lime
+   and return to gray after about 1.5 seconds.
+5. Let the countdown reach zero. The `xterm` should close and the monitor
+   should start counting activity from zero again.
+6. During a break, run `pkill -9 brk` from a separate TTY. Input should return
+   immediately because X releases the grab when the client disconnects.
 
 ## Known limitations
 
-- **X11 only (Wayland is WIP).** Wayland has no global input-grab API;
-  supporting it requires a per-compositor backend or an evdev-based hard
-  block. An experimental Wayland backend is taking shape — see
-  [Wayland (experimental)](#wayland-experimental).
-- **Soft grab.** Ctrl-Alt-F1..F6 (TTY switch) and Magic SysRq still work
-  during a break — those are handled by the kernel, below X. If you need a
-  truly inescapable block, the `evdev` `EVIOCGRAB` path is the alternative.
-- **WM hotkeys.** Compositor-level keybindings (e.g. `Super+L`) may still
-  fire because the window manager grabs them with higher priority.
+- Full breaks require X11. Wayland has no global input-grab API, so supporting
+  it requires a per-compositor backend or an evdev-based hard block.
+  [Wayland (experimental)](#wayland-experimental)
+- TTY switching (Ctrl-Alt-F1 through F6) and Magic SysRq still work during a
+  break because the kernel handles them below X. `evdev` `EVIOCGRAB` is the
+  alternative for a hard input block.
+- Compositor-level shortcuts such as `Super+L` may still work because the
+  window manager grabs them with higher priority.
 
 ## Wayland (experimental)
 
-A Wayland backend is in progress, gated behind the `BRK_BACKEND` env var:
+Use the `BRK_BACKEND` environment variable to try the experimental Wayland
+backend or to select X11 explicitly.
 
 ```
 BRK_BACKEND=wayland brk monitor   # force the Wayland backend
 BRK_BACKEND=x11     brk monitor   # force X11 (also the default)
 ```
 
-Auto-detection deliberately still picks X11 even under Wayland, since brk
-runs fine through XWayland. **What works today:** connecting to the
-compositor and idle/activity sensing via `ext-idle-notify-v1`. **What does
-not work yet:** the break overlay itself — `run_break` is unimplemented, so
-an actual break can't be shown. The overlay will need a compositor that
-implements `wlr-layer-shell` (wlroots-based — niri, sway, Hyprland; **not**
-GNOME). Development targets niri first.
+Auto-detection picks X11 even in a Wayland session, since `brk` can run
+through XWayland. The Wayland backend connects to the compositor and detects
+idle time and activity via `ext-idle-notify-v1`. The break overlay needs
+`run_break`, which is still unimplemented, and a compositor that supports
+`wlr-layer-shell`. Niri, Sway, and Hyprland support it. GNOME lacks that
+protocol. Development targets niri first.
 
-So `BRK_BACKEND=wayland` currently runs as far as the first break, then
-errors out. To sanity-check idle sensing in the meantime, run with short
-timings and watch the log:
+To test idle sensing, run `BRK_BACKEND=wayland` with short timings and watch
+the log.
 
 ```
 BRK_BACKEND=wayland brk monitor --idle-reset-secs 5 --activity-secs 10
 ```
 
-Stopping input for 5 s logs an activity-counter reset; 10 s of continuous
-input then attempts a break and fails with "not implemented yet (break
-overlay)" — which confirms the connection and idle path are working.
+After 5 seconds without input, the log should show the activity counter
+resetting. Ten seconds of continuous input should trigger a break attempt
+and log "not implemented yet (break overlay)".
 
 ## Layout
 
@@ -507,27 +505,27 @@ src/
 
 ## TODO
 
-- [ ] Add monitor-lifetime webhook control for starting breaks, not only ending
-      active ones:
-  - Prefer one long-lived HTTP server with separate start and completion routes
-    over competing per-break listeners on the same port.
-  - Reuse the manual-break path so webhook-triggered breaks get identical
-    selection, status publication, input grabbing, and cleanup behavior.
+- [ ] Let webhooks start breaks while the monitor is running.
+  - Prefer one HTTP server that runs for the lifetime of the monitor, with
+    separate routes to start and complete a break.
+  - Use the manual-break path so both triggers handle webhook selection,
+    status updates, input grabs, and cleanup the same way.
   - Make repeated start requests idempotent and define responses for an active
     break, a queued request, blackout windows, and backend startup failures.
-  - Decide whether remote starts bypass blackouts like `brk break`, or require
-    an explicit request/config option to do so.
+  - Decide whether remote starts bypass blackouts like `brk break` or need
+    an explicit option in the request or config.
   - Require an opt-in secret for non-loopback binds because this endpoint would
     remain reachable whenever the monitor is running.
 - [ ] Decide whether the break-screen header needs a byline, and what it should say.
-- [x] Port the countdown UI to [ratatui](https://github.com/ratatui/ratatui) —
-      start by just adopting the layout/constraint pattern (no widget rewrite yet).
-- [x] Manual refresh: re-run `--message-cmd` on demand during a break
-      (spacebar by default), so updates to the source command propagate without
-      waiting for the next break.
+- [x] Port the countdown layout to [ratatui](https://github.com/ratatui/ratatui)
+      using layout constraints. Leave the widget rewrite for later.
+- [x] Rerun `--message-cmd` on demand during a break (Space by default) so the
+      screen can pick up changes during the current break.
 - [x] Use [tachyonfx](https://github.com/ratatui/tachyonfx) with the wave
       pattern as the refresh transition for the message block.
-- [ ] Make sure we can run several monitors at the same time (ie. micro brea (now)+ rest break (longer rest))
+- [ ] Run multiple monitors at once, for example to schedule microbreaks and
+      longer rest breaks independently.
 - [x] Add `brk status` with the running monitor's phase and activity progress.
-- [ ] Is there a cross WM way to have a tray icon? What would it take to make it dynamic (ie progress bar or percent)
+- [ ] See whether a tray icon can work across window managers and show a
+      progress bar or percentage.
 - [ ] Option for multi monitor fix
