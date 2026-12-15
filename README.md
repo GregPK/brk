@@ -1,44 +1,64 @@
 # brk
 
-`brk` is a forced-break timer for Linux/X11. You can set a task for each
-break and use a local HTTP POST to tell `brk` when you've finished it.
-
-```
-brk monitor \
-    --webhook 'drink-water:Drink some water' \
-    --webhook 'stand-up:Stand up and stretch'
-```
-
-After 30 minutes of continuous keyboard or mouse activity, `brk` takes over
-the screen and picks one webhook at random. It turns the payload into a
-readable completion prompt and shows the message below a five-minute countdown.
-If it picked the water break, the first POST to `http://127.0.0.1:8765/` below
-ends the break immediately. The second shows a payload it ignores.
-
-```
-curl --data-binary 'drink-water' http://127.0.0.1:8765/   # break ends
-curl --data-binary 'wrong'       http://127.0.0.1:8765/   # ignored
+```text
+             ___
+          .-'   '-.
+  _______/_________\_______
+       ~    ~~~    ~
+          ~~   ~~
 ```
 
-You can send the POST from a phone shortcut, a Home Assistant automation, or
-a smartwatch button when you finish the task.
+`brk` is a forced-break timer for Linux/X11. It pauses keyboard and mouse
+input and shows a sunset in the terminal. A break can end on a timer or
+wait for a webhook to report that a task is done.
 
-A break runs on the timer alone when there's no webhook to match. Blackout
-windows, suggested activities from shell commands, and the escape key still
-work. Five minutes of idle time resets the activity counter. Pressing a key
-or clicking during a break briefly highlights the locked-input indicator.
+![The brk sunset above a progress bar that shows 20%, 40%, 60%, and 80% in sequence.](docs/img/webhook-demo.gif)
 
-## Build
+## Quick start
 
+You'll need an X11 session with the XScreenSaver extension, `xterm`, and
+`curl`. Stop any running `brk` monitor before trying the demo.
+
+In the first terminal, build `brk` with Cargo and start the monitor with one
+fixed task. If you have the release archive, skip the build and use `./brk`
+in place of `./target/release/brk` in both terminals. `-c /dev/null` runs
+the demo with defaults and the flags below.
+
+```sh
+cargo build --release --locked
+./target/release/brk monitor -c /dev/null --condition-only --webhook-port 18765 \
+    --webhook 'stretch:Stretch your shoulders'
 ```
-cargo build --release
-install -Dm755 target/release/brk ~/.local/bin/brk
+
+In a second terminal in the same directory, paste the whole block before
+the break grabs input. The first four requests update the progress bar.
+The last request ends the break.
+
+```sh
+./target/release/brk break &&
+  sleep 2 &&
+  curl -fsS --retry 3 --retry-connrefused --data-binary stretch \
+    'http://127.0.0.1:18765/?progress=20' &&
+  sleep 3 &&
+  curl -fsS --data-binary stretch 'http://127.0.0.1:18765/?progress=40' &&
+  sleep 3 &&
+  curl -fsS --data-binary stretch 'http://127.0.0.1:18765/?progress=60' &&
+  sleep 3 &&
+  curl -fsS --data-binary stretch 'http://127.0.0.1:18765/?progress=80' &&
+  sleep 3 &&
+  curl -fsS --data-binary stretch 'http://127.0.0.1:18765/?progress=100'
 ```
 
-You'll need an X11 session, `xterm` on `$PATH`, and the XScreenSaver
-extension, which is available on most X servers.
+Press F9 to leave the break early. Press Ctrl+C in the first terminal to
+stop the demo monitor after the break.
 
 ## Usage
+
+Install the binary if you want to run `brk` from your PATH.
+
+```sh
+install -Dm755 target/release/brk ~/.local/bin/brk
+```
 
 ```
 brk monitor
@@ -64,6 +84,8 @@ Use shorter timings to try a break without waiting 30 minutes.
 ```
 brk monitor --idle-reset-secs 10 --activity-secs 20 --break-secs 10
 ```
+
+### Monitor options
 
 | flag                | default | meaning                                      |
 | ------------------- | ------- | -------------------------------------------- |
@@ -162,9 +184,9 @@ brk monitor --webhook-cmd '
 ```
 
 Output from `--webhook-cmd` replaces the static `[[webhooks]]` list for that
-break. If the command fails or produces zero valid entries, `brk` logs a
-warning and uses the static list. If that list is empty too, the break runs
-on the timer.
+break. If the command fails, takes more than five seconds, or produces zero
+valid entries, `brk` logs a warning and uses the static list. If that list is
+empty too, the break runs on the timer.
 
 A non-empty webhook message takes precedence as the suggested activity.
 `brk` uses `--message-cmd` if the webhook message is blank or there's no
@@ -273,6 +295,7 @@ brk monitor --message-cmd 'cat ~/.current-task'
 ```
 
 The command runs in `sh -c`, so you can use quoting, pipes, and redirects.
+If it takes more than five seconds, `brk` skips the new suggestion.
 It inherits the monitor's environment. If systemd starts `brk` and your
 script lives in `~/bin`, you may need `Environment=PATH=%h/bin:/usr/local/bin:/usr/bin:/bin`
 in the unit file.
@@ -336,9 +359,9 @@ brk monitor --blackout-cmd '! wmctrl -l | grep -qi "zoom meeting\|google meet\|m
 brk monitor --blackout-cmd '! gcalcli agenda --nostarted --military "$(date +%H:%M)" "$(date -d +1min +%H:%M)" | grep -q .'
 ```
 
-The command runs in `sh -c` and inherits the monitor's environment. Keep it
-to a few seconds at most, since the monitor waits for it to finish. If `brk`
-can't start the command, it logs the error and allows the break.
+The command runs in `sh -c` and inherits the monitor's environment. If `brk`
+can't start the command or it takes more than five seconds, the monitor logs
+the error and allows the break.
 
 If you set both `--blackout` and `--blackout-cmd`, either can suppress the
 break.
