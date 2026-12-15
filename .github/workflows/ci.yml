@@ -1,0 +1,30 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust and X11 test dependencies
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl fonts-dejavu-core xauth xdotool xterm xvfb
+      - name: Check formatting
+        run: cargo +stable fmt --check
+      - name: Run Clippy
+        run: cargo +stable clippy --locked --all-targets --all-features -- -D warnings
+      - name: Run unit tests
+        run: cargo +stable test --locked
+      - name: Verify the X11 break lifecycle
+        run: |
+          cargo +stable build --locked
+          xvfb-run -a bash tests/x11-smoke.sh target/debug/brk
