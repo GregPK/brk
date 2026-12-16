@@ -212,7 +212,9 @@ mod tests {
         let cfg = Config {
             break_secs: Some(600),
             activity_secs: Some(1800),
-            message_cmd: Some(",ni text 2> /dev/null".to_string()),
+            message_cmd: Some(
+                r#"shuf -n 1 "$HOME/Obsidian/Fitness/Break Exercises.md""#.to_string(),
+            ),
             blackout: Some(vec!["09:30-10:00".to_string(), "14:00-14:30".to_string()]),
             ..Default::default()
         };

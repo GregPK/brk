@@ -1,16 +1,9 @@
 # brk
 
-```text
-             ___
-          .-'   '-.
-  _______/_________\_______
-       ~    ~~~    ~
-          ~~   ~~
-```
-
 `brk` is a forced-break timer for Linux/X11. It pauses keyboard and mouse
 input and shows a sunset in the terminal. A break can end on a timer or
-wait for a webhook to report that a task is done.
+wait for a webhook to report that a task is done. Full Wayland support is
+in development.
 
 ![The brk sunset above a progress bar that shows 20%, 40%, 60%, and 80% in sequence.](docs/img/webhook-demo.gif)
 
@@ -198,7 +191,8 @@ stay fixed for the break.
 With `--condition-only`, a break with a usable webhook waits for the matching
 POST without a countdown. The configured `--escape-key` still works. If no
 webhook is selected or the listener can't bind, `brk` uses the configured
-timer to avoid locking input indefinitely.
+timer to avoid locking input indefinitely. Set `condition-only = true` in
+your TOML config to enable this mode by default.
 
 ```
 brk monitor --condition-only --webhook 'exercise:Shoulder physio'
@@ -212,75 +206,6 @@ on port 8765. Use `--webhook-port N` to change the port. Set
 Anyone who can reach the listener and send the matching payload can end the
 break without authenticating.
 
-### Daily "buy-in" break
-
-A buy-in is a condition-only break at the start of the day. The running
-monitor uses its usual settings and handles the webhook, suggested activity,
-input grab, status updates, and cleanup as it would for any other break.
-
-Set `condition-only = true` in `config.toml` to make every webhook-backed
-break untimed.
-
-```toml
-condition-only = true
-
-# Optional: require webhook completion instead of retaining the emergency exit.
-# escape-key = "none"
-```
-
-Configure `[[webhooks]]` or `webhook-cmd` normally. With `condition-only = true`,
-a break with a usable webhook waits for the matching payload. If there's no
-usable webhook or the listener can't bind, `brk` falls back to `break-secs`
-so input can recover when the timer expires. The configured escape key works
-unless you disable it.
-
-To run `brk break` every day at 08:00, create
-`~/.config/systemd/user/brk-buy-in.service`.
-
-```ini
-[Unit]
-Description=Start the daily brk buy-in
-Requires=brk.service
-After=brk.service
-
-[Service]
-Type=oneshot
-ExecStart=%h/.local/bin/brk break
-# Covers the short startup race when a missed timer starts brk at login.
-Restart=on-failure
-RestartSec=2s
-```
-
-Then create `~/.config/systemd/user/brk-buy-in.timer`.
-
-```ini
-[Unit]
-Description=Start the brk buy-in at the beginning of the day
-
-[Timer]
-OnCalendar=*-*-* 08:00:00
-Persistent=true
-Unit=brk-buy-in.service
-
-[Install]
-WantedBy=timers.target
-```
-
-Enable the timer and check when it will run next.
-
-```sh
-systemctl --user daemon-reload
-systemctl --user enable --now brk-buy-in.timer
-systemctl --user list-timers brk-buy-in.timer
-```
-
-`Persistent=true` requests the buy-in after the next login or wake if 08:00 was
-missed. Change `OnCalendar` to define the start of your day. Test the setup
-without waiting by running `systemctl --user start brk-buy-in.service`.
-
-A repeat request leaves an active or queued break as it is. Like any manual
-`brk break`, the buy-in bypasses blackout windows and `blackout-cmd`.
-
 ### Showing a suggested activity
 
 `--message-cmd` runs a shell command at the start of each break and displays
@@ -289,7 +214,7 @@ break condition. A non-empty webhook message takes precedence. The break
 screen wraps long suggestions.
 
 ```
-brk monitor --message-cmd ',ni text 2> /dev/null'
+brk monitor --message-cmd 'shuf -n 1 "$HOME/Obsidian/Fitness/Break Exercises.md"'
 brk monitor --message-cmd 'fortune -s'
 brk monitor --message-cmd 'cat ~/.current-task'
 ```
@@ -345,15 +270,16 @@ activity counter, just like a blackout window. If your check detects a
 meeting, have it exit with a nonzero status.
 
 ```
-# Mic idle (= not in a meeting) → exit 0 → OK to break.
-# Mic active (= in a meeting)   → exit 1 → suppress.
-# Works with PulseAudio and PipeWire's pulse compat layer.
-brk monitor --blackout-cmd '[ -z "$(pactl list source-outputs short)" ]'
-
-# Via window titles — leading ! inverts the pipeline:
-#   match    → grep exits 0 → ! → 1 → suppress
-#   no match → grep exits 1 → ! → 0 → OK to break
-brk monitor --blackout-cmd '! wmctrl -l | grep -qi "zoom meeting\|google meet\|microsoft teams"'
+# Skip breaks while a Steam game is running or Zoom is using the microphone.
+brk monitor --blackout-cmd '
+  for env in /proc/[0-9]*/environ; do
+    [ -r "$env" ] || continue
+    if grep -zEq "^SteamAppId=[1-9][0-9]*$" "$env" 2>/dev/null; then
+      exit 1
+    fi
+  done
+  ! pactl list source-outputs 2>/dev/null | grep -Fq "application.name = \"ZOOM VoiceEngine\""
+'
 
 # Calendar: suppress when gcalcli reports any event happening right now.
 brk monitor --blackout-cmd '! gcalcli agenda --nostarted --military "$(date +%H:%M)" "$(date -d +1min +%H:%M)" | grep -q .'
@@ -396,7 +322,7 @@ resolves shorthand names the same way as `-c`.
 ```
 brk monitor \
     --break-secs 600 --activity-secs 2700 \
-    --message-cmd ',ni text 2> /dev/null' \
+    --message-cmd 'shuf -n 1 "$HOME/Obsidian/Fitness/Break Exercises.md"' \
     --blackout 09:30-10:00 \
     --save-config long-break
 ```
@@ -428,11 +354,11 @@ break-secs = 600
 activity-secs = 2700
 idle-reset-secs = 600      # optional; defaults to break-secs when absent
 condition-only = false
-message-cmd = ",ni text 2> /dev/null"
+message-cmd = 'shuf -n 1 "$HOME/Obsidian/Fitness/Break Exercises.md"'
 reduced-motion = false
 escape-key = "F9"          # or "none" to disable
 blackout = ["09:30-10:00", "14:00-14:30"]
-blackout-cmd = '[ -z "$(pactl list source-outputs short)" ]'
+blackout-cmd = '! pactl list source-outputs 2>/dev/null | grep -Fq "application.name = \"ZOOM VoiceEngine\""'
 ```
 
 The option `--blackout 09:30-10:00,14:00-14:30` replaces the entire `blackout`
