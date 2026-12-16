@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="brk is a Linux/X11 break timer with a terminal sunset and webhook-driven progress.">
+  <meta name="color-scheme" content="dark">
+  <title>brk | A break timer for Linux/X11</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header frame">
+    <a class="wordmark" href="./" aria-label="brk home">brk</a>
+    <a href="https://github.com/GregPK/brk">Source on GitHub</a>
+  </header>
+  <main class="frame">
+    <div class="hero">
+      <div class="intro">
+        <h1>A break timer<br>for Linux/X11.</h1>
+        <p>After sustained activity, <code>brk</code> pauses keyboard and mouse input and brings up a terminal sunset. Set a timer or use a webhook to track a task and end the break when it’s done.</p>
+        <a class="primary" href="https://github.com/GregPK/brk#quick-start">Quick start</a>
+      </div>
+      <figure class="demo">
+        <img id="demo-image" src="img/webhook-demo-still.png" width="1080" height="608" alt="The brk terminal sunset above a webhook progress bar.">
+        <figcaption>
+          <span>Webhook progress demo</span>
+          <button type="button" id="demo-toggle" hidden>Play demo</button>
+        </figcaption>
+      </figure>
+    </div>
+    <section class="details" aria-labelledby="breaks-heading">
+      <h2 id="breaks-heading">Breaks on your schedule</h2>
+      <p>Start one on demand with <code>brk break</code>, or set blackout rules to skip breaks during meetings and games. Full Wayland support is in development.</p>
+    </section>
+  </main>
+  <footer class="frame">
+    <a href="https://github.com/GregPK/brk/blob/master/CHANGELOG.md">Changelog</a>
+    <a href="https://github.com/GregPK/brk/blob/master/LICENSE">MIT License</a>
+  </footer>
+  <script>
+    const demo = document.querySelector("#demo-image");
+    const toggle = document.querySelector("#demo-toggle");
+    toggle.hidden = false;
+    toggle.addEventListener("click", () => {
+      const playing = demo.getAttribute("src").endsWith(".gif");
+      demo.src = playing ? "img/webhook-demo-still.png" : "img/webhook-demo.gif";
+      toggle.textContent = playing ? "Play demo" : "Stop demo";
+    });
+  </script>
+</body>
+</html>
