@@ -35,6 +35,7 @@ a:hover { color: var(--accent); }
 h1 { margin: 0; font-size: clamp(2.4rem, 4.6vw, 4.5rem); line-height: 1.02; letter-spacing: -.055em; }
 p { color: var(--muted); line-height: 1.65; }
 .intro p { max-width: 39ch; margin-block: 1.4rem; }
+.intro-links { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1rem; }
 code { color: var(--accent); }
 .primary {
   display: inline-block;
@@ -73,6 +74,21 @@ button {
 .details h2 { margin: 0; font-size: 1.35rem; }
 .details p { margin-bottom: 0; max-width: 64ch; }
 footer { border-top: 1px solid var(--line); color: var(--muted); }
+
+.cookbook {
+  max-width: 46rem;
+  padding-block: clamp(2.5rem, 7vw, 5rem);
+}
+.cookbook h1 { font-size: clamp(2.4rem, 6vw, 4rem); }
+.cookbook h2 { margin-top: 2rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
+.cookbook code { overflow-wrap: anywhere; }
+.cookbook blockquote {
+  margin: 1rem 0 0;
+  padding: .8rem 1rem;
+  border-left: 2px solid var(--accent);
+  background: #191d17;
+}
+.cookbook blockquote p { margin: 0; color: inherit; }
 
 @media (max-width: 48rem) {
   .hero { grid-template-columns: 1fr; }

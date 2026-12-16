@@ -45,6 +45,11 @@ The last request ends the break.
 Press F9 to leave the break early. Press Ctrl+C in the first terminal to
 stop the demo monitor after the break.
 
+## Cookbook
+
+The [Home Assistant cookbook](docs/cookbook.md) has six break recipes and
+chatbot prompts you can adapt to your own sensors and routines.
+
 ## Usage
 
 Install the binary if you want to run `brk` from your PATH.
